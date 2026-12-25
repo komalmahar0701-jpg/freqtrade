@@ -21,7 +21,7 @@ from agent import (
     load_config,
     save_setting,
 )
-from voice import Voice, VoiceError
+from voice import MICROPHONE_HELP, Voice, VoiceError
 
 
 HERE = Path(__file__).resolve().parent
@@ -94,7 +94,13 @@ class Job:
             elif self.kind == "listen":
                 status = partial(self.emit, "status")
                 heard = self.app.voice.listen(status, self.stopped.is_set)
-                self.emit(*(("heard", heard) if heard else ("info", "कुछ सुनाई नहीं दिया।")))
+                self.emit(
+                    *(
+                        ("heard", heard)
+                        if heard
+                        else ("info", f"कुछ सुनाई नहीं दिया। {MICROPHONE_HELP}")
+                    )
+                )
             else:
                 self.emit("history", agent.chat(self.app.history, self.text))
                 if agent.speed:

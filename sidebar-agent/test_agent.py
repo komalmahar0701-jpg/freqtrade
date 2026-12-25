@@ -15,6 +15,7 @@ import agent as agent_module
 import tools
 import voice
 from agent import DEFAULTS, Agent, AgentError, Cancelled, trim
+from speaking import number_words, to_hindi, word_sounds
 from tools import Tools, html_to_text
 from voice import SpeechEnd, speakable, split_sentences
 
@@ -270,6 +271,12 @@ class VoiceTest(unittest.TestCase):
         text = "काम हो गया। कीमत 2.5 लाख है. और"
         self.assertEqual(split_sentences(text), (["काम हो गया।", " कीमत 2.5 लाख है."], " और"))
         self.assertEqual(speakable("**देखो** https://a.b/c"), "देखो   लिंक")
+
+    def test_pronunciation(self):
+        expected = {"लड़का": "lˈʌr.kaː", "संख्या": "sˈʌŋkʰjaː", "हूँ": "hˈu\u0303", "राम": "ɾˈaːm"}
+        self.assertEqual({word: word_sounds(word) for word in expected}, expected)
+        self.assertEqual(number_words(1_25_043), "एक लाख पच्चीस हज़ार तैंतालीस")
+        self.assertEqual(to_hindi("₹63 PDF").split(), ["तिरसठ", "रुपये", "पी", "डी", "एफ़"])
 
 
 if __name__ == "__main__":

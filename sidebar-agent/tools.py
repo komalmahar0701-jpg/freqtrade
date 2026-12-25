@@ -289,7 +289,8 @@ class Tools:
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command,
+                # Smart App Control may forbid this setting; the command itself still works.
+                "try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}; " + command,
             ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,

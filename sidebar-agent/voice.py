@@ -7,7 +7,10 @@ import tarfile
 import threading
 import time
 import urllib.request
+from contextlib import closing
 from pathlib import Path
+
+from sound import Player, SoundError, record_blocks
 
 
 RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
@@ -25,6 +28,10 @@ DOWNLOADS = {
 }
 RATE = 16000
 BLOCK = RATE // 10  # a tenth of a second
+MICROPHONE_HELP = (
+    "माइक जुड़ा है या नहीं देखें, और Settings → Privacy & security → Microphone में "
+    "'Let desktop apps access your microphone' चालू करें।"
+)
 
 
 class VoiceError(Exception):
@@ -128,51 +135,35 @@ class Voice:
             archive.unlink()
 
     def load(self) -> None:
+        # Imported here: without voice, the rest of the app must keep working.
         if self.recognizer is None:
-            import sherpa_onnx
+            from hearing import Hearing
 
-            model = str(self.folder / HEAR / "turbo")
-            self.recognizer = sherpa_onnx.OfflineRecognizer.from_whisper(
-                encoder=f"{model}-encoder.int8.onnx",
-                decoder=f"{model}-decoder.int8.onnx",
-                tokens=f"{model}-tokens.txt",
-                language="hi",
-                num_threads=4,
-            )
+            self.recognizer = Hearing(self.folder / HEAR)
         if self.speaker is None:
-            from piper import PiperVoice
+            from speaking import Speaking
 
-            self.speaker = PiperVoice.load(next((self.folder / SPEAK).glob("*.onnx")))
+            self.speaker = Speaking(self.folder / SPEAK)
 
     # -- hearing ----------------------------------------------------------
 
     def record(self, cancelled):
         """Listen until the user stops talking. None if nothing was said."""
         import numpy as np
-        import sounddevice as sd
 
         blocks, end = [], SpeechEnd()
         try:
-            with sd.InputStream(samplerate=RATE, channels=1, dtype="float32") as microphone:
-                while not cancelled():
-                    block = microphone.read(BLOCK)[0][:, 0]
+            with closing(record_blocks(RATE, BLOCK)) as microphone:
+                for data in microphone:
+                    if cancelled():
+                        return None
+                    block = np.frombuffer(data, np.int16).astype(np.float32) / 32768
                     blocks.append(block)
-                    state = end.add(float(np.sqrt(np.mean(block**2))))
+                    state = end.add(float(np.sqrt(np.mean(block**2))) if len(block) else 0.0)
                     if state != "listening":
                         return np.concatenate(blocks) if state == "done" else None
-        except sd.PortAudioError as error:
-            raise VoiceError(
-                "माइक नहीं चला। Settings → Privacy & security → Microphone में "
-                f"'Let desktop apps access your microphone' चालू करें।\n({error})"
-            ) from error
-        return None
-
-    def transcribe(self, audio) -> str:
-        stream = self.recognizer.create_stream()
-        stream.set_option("max_tokens_per_second", "40")
-        stream.accept_waveform(RATE, audio)
-        self.recognizer.decode_stream(stream)
-        return stream.result.text.strip()
+        except SoundError as error:
+            raise VoiceError(f"माइक नहीं चला ({error}). {MICROPHONE_HELP}") from error
 
     def listen(self, status, cancelled) -> str:
         self.hush()
@@ -187,7 +178,7 @@ class Voice:
         if audio is None or cancelled():
             return ""
         status("समझ रहा हूँ…")
-        return self.transcribe(audio)
+        return self.recognizer.transcribe(audio)
 
     # -- speaking ---------------------------------------------------------
 
@@ -209,17 +200,13 @@ class Voice:
         self.waiting = ""
 
     def _speak_all(self) -> None:
-        import sounddevice as sd
-
+        player = Player(self.speaker.rate)
         while True:
             turn, sentence = self.sentences.get()
+            if turn != self.turn:
+                continue
             try:
-                for chunk in self.speaker.synthesize(sentence) if turn == self.turn else ():
-                    audio, step = chunk.audio_int16_array, chunk.sample_rate // 10
-                    with sd.OutputStream(chunk.sample_rate, channels=1, dtype="int16") as out:
-                        for start in range(0, len(audio), step):
-                            if turn != self.turn:
-                                break
-                            out.write(audio[start : start + step].reshape(-1, 1))
+                samples = self.speaker.speak(sentence).tobytes()
+                player.play(samples, lambda turn=turn: turn != self.turn)
             except Exception:  # no speakers: the answer is on the screen anyway
                 time.sleep(0.1)
