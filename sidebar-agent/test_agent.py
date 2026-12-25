@@ -1,6 +1,9 @@
 """Run with: python -m unittest   (uses a fake Ollama and a fake Freqtrade)"""
 
+import hashlib
 import json
+import shutil
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -10,8 +13,10 @@ from unittest.mock import patch
 
 import agent as agent_module
 import tools
+import voice
 from agent import DEFAULTS, Agent, AgentError, Cancelled, trim
 from tools import Tools, html_to_text
+from voice import SpeechEnd, speakable, split_sentences
 
 
 class FakeServer(BaseHTTPRequestHandler):
@@ -31,7 +36,8 @@ class FakeServer(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.requests.append((self.path, dict(self.headers)))
-        self.send({"models": self.models} if "tags" in self.path else {"trade_count": 7})
+        bot = "/api/v1/" in self.path
+        self.send({"trade_count": 7} if bot else {"models": self.models})
 
     def do_POST(self):
         if self.crash:
@@ -139,7 +145,8 @@ class AgentTest(Base):
         self.assertIn("रुक गया", self.agent().chat([], "hi")[-1]["content"])
 
     def test_model_is_downloaded_only_when_missing(self):
-        FakeServer.replies = [[{"status": "x", "total": 20_000_000, "completed": 10_000_000}]]
+        download = [{"status": "x", "total": 20_000_000, "completed": 10_000_000}]
+        FakeServer.replies = [download, say("a"), say("a")]
         self.agent().prepare()
         self.assertIn(("status", "डाउनलोड: 50%"), self.events)
         FakeServer.models = [{"name": self.config["model"]}]
@@ -222,6 +229,47 @@ class ToolsTest(Base):
         self.assertIn("Bijli Bill 2026.pdf", found)
         page = "<head><title>t</title></head><p>A &amp; B</p><script>x</script><p>C</p>"
         self.assertEqual(html_to_text(page), "A & B\nC")
+
+
+class VoiceTest(unittest.TestCase):
+    def states(self, *loudness):
+        end = SpeechEnd()
+        return [end.add(value) for value in loudness]
+
+    def test_stops_after_the_user_stops(self):
+        states = self.states(*[0.002] * 5, *[0.1] * 20, *[0.003] * 12)
+        self.assertEqual(states.index("done"), 36)
+
+    def test_a_short_pause_does_not_stop(self):
+        self.assertNotIn("done", self.states(*[0.1] * 5, *[0.002] * 8, *[0.1] * 5))
+
+    def test_silence_gives_up(self):
+        self.assertEqual(self.states(*[0.002] * 80)[-1], "nothing")
+
+    def test_install_checks_and_unpacks(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            (folder / "rel").mkdir()
+            (folder / "model.txt").write_text("x")
+            archive = folder / "rel" / "good.tar.bz2"
+            with tarfile.open(archive, "w:bz2") as tar:
+                tar.add(folder / "model.txt", "good/model.txt")
+            checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+            shutil.copy(archive, folder / "rel" / "bad.tar.bz2")
+            found = {"good": ("rel", checksum), "bad": ("rel", "0" * 64)}
+            with (
+                patch.object(voice, "RELEASES", folder.as_uri()),
+                patch.object(voice, "DOWNLOADS", found),
+                self.assertRaises(voice.VoiceError),
+            ):
+                voice.Voice(folder / "v").install(lambda _: None, lambda: False)
+            self.assertEqual((folder / "v" / "good" / "model.txt").read_text(), "x")
+            self.assertFalse((folder / "v" / "bad").exists())
+
+    def test_sentences(self):
+        text = "काम हो गया। कीमत 2.5 लाख है. और"
+        self.assertEqual(split_sentences(text), (["काम हो गया।", " कीमत 2.5 लाख है."], " और"))
+        self.assertEqual(speakable("**देखो** https://a.b/c"), "देखो   लिंक")
 
 
 if __name__ == "__main__":

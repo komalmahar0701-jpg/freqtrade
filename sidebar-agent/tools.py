@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 
-MAX_OUTPUT = 6000
+MAX_OUTPUT = 4000
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SKIP_DIRS = {"appdata", "node_modules", ".git", ".venv", "venv", "__pycache__", "$recycle.bin"}
 # Files that open in a viewer. Everything else could execute code, so it needs a yes.

@@ -8,9 +8,20 @@ import threading
 import tkinter as tk
 import traceback
 import urllib.error
+from functools import partial
 from pathlib import Path
 
-from agent import CONFIG_FILE, Agent, AgentError, Cancelled, load_config
+from agent import (
+    CONFIG_FILE,
+    FAST_MODEL,
+    SMART_MODEL,
+    Agent,
+    AgentError,
+    Cancelled,
+    load_config,
+    save_setting,
+)
+from voice import Voice, VoiceError
 
 
 HERE = Path(__file__).resolve().parent
@@ -56,8 +67,8 @@ class Question:
 class Job:
     """One message being worked on. Stopping it makes the window ignore it from then on."""
 
-    def __init__(self, app: "App", text: str | None):
-        self.app, self.text = app, text
+    def __init__(self, app: "App", kind: str, text: str = ""):
+        self.app, self.kind, self.text = app, kind, text
         self.stopped = threading.Event()
         self.question: Question | None = None
 
@@ -77,14 +88,20 @@ class Job:
         agent.emit, agent.tools.ask = self.emit, self.ask
         agent.cancelled = agent.tools.cancelled = self.stopped.is_set
         try:
-            if self.text is None:
+            if self.kind == "prepare":
                 agent.prepare()
                 self.emit("ready")
+            elif self.kind == "listen":
+                status = partial(self.emit, "status")
+                heard = self.app.voice.listen(status, self.stopped.is_set)
+                self.emit(*(("heard", heard) if heard else ("info", "कुछ सुनाई नहीं दिया।")))
             else:
                 self.emit("history", agent.chat(self.app.history, self.text))
+                if agent.speed:
+                    self.emit("speed", f"रफ़्तार: {agent.speed:.0f} टोकन/सेकंड")
         except Cancelled:
             pass
-        except (AgentError, urllib.error.URLError, OSError) as error:
+        except (AgentError, VoiceError, urllib.error.URLError, OSError) as error:
             self.emit("error", str(error))
         except Exception as error:  # a crash must not leave the window waiting forever
             self.emit("error", f"{type(error).__name__}: {error}")
@@ -98,11 +115,14 @@ class App:
         self.history: list[dict] = []
         self.last_answer = ""
         self.job: Job | None = None
+        self.voice = Voice(CONFIG_FILE.parent / "voice")
+        self.speaking = False
+        self.speed = ""
         self.new_agent()
         self.scale = root.winfo_fpixels("1i") / 96
         self.build()
         self.dock()
-        self.start(None)
+        self.start("prepare")
         root.after(50, self.poll)
 
     def new_agent(self) -> None:
@@ -168,6 +188,7 @@ class App:
             ("✕", self.close),
             ("—", self.toggle),
             ("⚙", self.settings),
+            ("⚡", self.change_model),
             ("कॉपी", self.copy),
             ("नई चैट", self.reset),
         ):
@@ -180,8 +201,12 @@ class App:
         self.entry = self.text_box(bottom, 3)
         self.entry.pack(fill="x", pady=4)
         self.entry.bind("<Return>", self.on_enter)
-        self.send_button = self.button(bottom, "भेजें", self.send_or_stop, ACCENT)
-        self.send_button.pack(fill="x")
+        buttons = tk.Frame(bottom, bg=BG)
+        buttons.pack(fill="x")
+        self.mic_button = self.button(buttons, "🎤 बोलें", self.listen)
+        self.mic_button.pack(side="left", padx=(0, 4))
+        self.send_button = self.button(buttons, "भेजें", self.send_or_stop, ACCENT)
+        self.send_button.pack(side="left", expand=True, fill="x")
 
         self.panel = tk.Frame(self.main, bg=PANEL)
         self.question_title = tk.Label(
@@ -276,21 +301,45 @@ class App:
         text = self.entry.get("1.0", "end").strip()
         if text:
             self.entry.delete("1.0", "end")
-            self.write(f"\n{text}\n", "user")
-            self.start(text)
+            self.submit(text, speaking=False)
+
+    def submit(self, text: str, speaking: bool) -> None:
+        """Questions that were spoken are also answered aloud."""
+        self.voice.hush()
+        self.speaking = speaking
+        self.write(f"\n{text}\n", "user")
+        self.start("chat", text)
+
+    def listen(self) -> None:
+        if not self.job:
+            if not self.voice.folder.exists():
+                self.write("\nपहली बार आवाज़ के लिए लगभग 630 MB डाउनलोड होगा।\n", "info")
+            self.start("listen")
+
+    def change_model(self) -> None:
+        if self.job:
+            self.status.configure(text="पहले यह काम पूरा होने दें")
+            return
+        model = SMART_MODEL if self.config["model"] == FAST_MODEL else FAST_MODEL
+        self.config["model"] = model
+        save_setting("model", model)
+        kind = "तेज़" if model == FAST_MODEL else "ज़्यादा समझदार, पर धीमा"
+        self.write(f"\nअब {kind} मॉडल: {model}\n", "info")
+        self.start("prepare")
 
     # -- work -------------------------------------------------------------
 
-    def start(self, text: str | None) -> None:
+    def start(self, kind: str, text: str = "") -> None:
         self.new_agent()
-        self.last_answer = "" if text else self.last_answer
+        self.last_answer = "" if kind == "chat" else self.last_answer
         self.answering = False
-        self.job = Job(self, text)
+        self.job = Job(self, kind, text)
         self.send_button.configure(text="रोकें", bg=RED)
-        self.status.configure(text="सोच रहा हूँ…" if text else "तैयार हो रहा हूँ…")
+        self.status.configure(text="तैयार हो रहा हूँ…" if kind == "prepare" else "सोच रहा हूँ…")
         threading.Thread(target=self.job.run, daemon=True).start()
 
     def stop(self) -> None:
+        self.voice.hush()
         if self.job:
             self.job.stopped.set()
             self.finish()
@@ -313,6 +362,8 @@ class App:
         self.job.question = question
         if not self.open:
             self.toggle()
+        if self.speaking:
+            self.voice.say(question.title, last=True)
         self.question_title.configure(text=question.title)
         self.question_details.configure(state="normal")
         self.question_details.delete("1.0", "end")
@@ -321,13 +372,15 @@ class App:
         self.panel.pack(side="bottom", fill="x", padx=8, before=self.log)
         self.status.configure(text="आपके जवाब का इंतज़ार है")
 
-    def handle(self, kind: str, data) -> None:
+    def handle(self, kind: str, data) -> None:  # noqa: C901
         if kind == "text":
             if not self.answering:
                 self.answering = True
                 self.last_answer = ""
                 self.write("\n", "agent")
             self.last_answer += data
+            if self.speaking:
+                self.voice.say(data)
             self.write(data, "agent")
         elif kind == "tool":
             self.answering = False
@@ -342,18 +395,26 @@ class App:
             self.status.configure(text=data)
         elif kind == "history":
             self.history = data
+            if self.speaking:
+                self.voice.say("", last=True)
             self.write("\n", "agent")
         elif kind in ("info", "error"):
             self.write(f"\n{data}\n", kind)
         elif kind == "ready":
             self.write("\nतैयार हूँ।\n", "info")
+        elif kind == "heard":
+            self.finish()
+            self.submit(data, speaking=True)
+        elif kind == "speed":
+            self.speed = data
         elif kind == "end":
             self.finish()
+            self.status.configure(text=self.speed)
 
     def poll(self) -> None:
         while not self.events.empty():
             job, kind, data = self.events.get()
-            if job is self.job:
+            if job is self.job:  # the job may change while its events are handled
                 self.handle(kind, data)
         self.root.after(50, self.poll)
 

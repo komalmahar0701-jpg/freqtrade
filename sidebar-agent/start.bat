@@ -36,13 +36,19 @@ if not defined OLLAMA (
 )
 echo [2/3] Ollama is ready: %OLLAMA%
 
-if exist ".venv\ready.txt" ".venv\Scripts\python.exe" -c "import tkinter" >nul 2>nul && goto run
+if not exist ".venv\ready.txt" goto install
+".venv\Scripts\python.exe" -c "import sys, tkinter; sys.exit(int(open('requirements.txt').read() != open('.venv/ready.txt').read()))" >nul 2>nul
+if not errorlevel 1 goto run
+
+rem Also runs after an update that needs new parts.
+:install
 echo [3/3] Installing the app parts...
-%PY% -m venv --clear .venv
+".venv\Scripts\python.exe" -c "import tkinter" >nul 2>nul
+if errorlevel 1 %PY% -m venv --clear .venv
 if errorlevel 1 goto fail
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
 if errorlevel 1 goto fail
-echo ok>".venv\ready.txt"
+copy /y requirements.txt ".venv\ready.txt" >nul
 
 :run
 echo [3/3] Starting Saathi at the right edge of the screen...
