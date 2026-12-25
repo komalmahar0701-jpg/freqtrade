@@ -1,6 +1,7 @@
 """Talks to the local Ollama model and lets it use the tools."""
 
 import json
+import os
 import subprocess
 import time
 import urllib.error
@@ -144,7 +145,7 @@ class Agent:
     def _start_ollama(self):
         try:
             subprocess.Popen(
-                ["ollama", "serve"],
+                [os.environ.get("OLLAMA", "ollama"), "serve"],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

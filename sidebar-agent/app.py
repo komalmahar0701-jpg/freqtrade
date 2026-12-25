@@ -6,12 +6,14 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+import traceback
 import urllib.error
-from tkinter import messagebox
+from pathlib import Path
 
 from agent import CONFIG_FILE, Agent, AgentError, Cancelled, load_config
 
 
+HERE = Path(__file__).resolve().parent
 BG, PANEL, FG, DIM = "#17181c", "#24262d", "#ececf1", "#9a9ca8"
 ACCENT, GREEN, RED = "#3b5bdb", "#2b8a3e", "#c92a2a"
 FONT = "Nirmala UI" if sys.platform == "win32" else "FreeSans"
@@ -360,14 +362,15 @@ def main() -> None:
     if sys.platform == "win32":
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     root = tk.Tk()
-    try:
-        App(root, load_config())
-    except Exception as error:  # there is no console, so a silent exit would explain nothing
-        root.withdraw()
-        messagebox.showerror("साथी", str(error))
-        return
+    App(root, load_config())
+    root.update()
+    (HERE / "started.txt").write_text("ok")  # tells start.bat that the window is up
     root.mainloop()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:  # there is no console, so start.bat shows this file instead
+        (HERE / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
+        raise
