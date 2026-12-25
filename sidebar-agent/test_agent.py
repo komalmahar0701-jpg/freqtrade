@@ -1,0 +1,198 @@
+"""Run with: python -m unittest   (uses a fake Ollama and a fake Freqtrade)"""
+
+import json
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+import tools
+from agent import DEFAULTS, Agent, AgentError, Cancelled, trim
+from tools import Tools, html_to_text
+
+
+class FakeServer(BaseHTTPRequestHandler):
+    replies: list = []
+    requests: list = []
+    models: list = []
+
+    def log_message(self, *args):
+        pass
+
+    def send(self, *parts):
+        self.send_response(200)
+        self.end_headers()
+        for part in parts:
+            self.wfile.write(json.dumps(part).encode() + b"\n")
+
+    def do_GET(self):
+        self.requests.append((self.path, dict(self.headers)))
+        self.send({"models": self.models} if "tags" in self.path else {"trade_count": 7})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.requests.append((self.path, body))
+        self.send(*self.replies.pop(0))
+
+
+def call(name, **arguments):
+    message = {"content": "", "tool_calls": [{"function": {"name": name, "arguments": arguments}}]}
+    return [{"message": message}, {"message": {"content": ""}, "done": True}]
+
+
+def say(*words):
+    return [{"message": {"content": word}} for word in words] + [{"done": True}]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeServer)
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        FakeServer.replies, FakeServer.requests, FakeServer.models = [], [], []
+        url = f"http://127.0.0.1:{self.server.server_port}"
+        bot = {"url": url, "username": "u", "password": "p"}
+        self.config = {**DEFAULTS, "ollama_url": url, "freqtrade": bot}
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name)
+        self.asked, self.answer = [], True
+        self.tools = Tools(self.config, self.ask)
+
+    def ask(self, title, details):
+        self.asked.append(details)
+        return self.answer
+
+
+class AgentTest(Base):
+    def agent(self):
+        self.events = []
+        return Agent(self.config, lambda *event: self.events.append(event), self.ask)
+
+    def test_tool_result_goes_back_to_the_model(self):
+        file = self.dir / "note.txt"
+        FakeServer.replies = [call("write_file", path=str(file), content="नमस्ते"), say("हो ", "गया")]
+        history = self.agent().chat([], "note बनाओ")
+        self.assertEqual(file.read_text(encoding="utf-8"), "नमस्ते")
+        self.assertEqual(history[-1]["content"], "हो गया")
+        sent = FakeServer.requests[-1][1]["messages"]
+        self.assertEqual([m["role"] for m in sent], ["system", "user", "assistant", "tool"])
+        self.assertIn("Saved", sent[-1]["content"])
+
+    def test_no_means_no(self):
+        self.answer = False
+        file = self.dir / "note.txt"
+        FakeServer.replies = [call("write_file", path=str(file), content="x"), say("ठीक है")]
+        self.agent().chat([], "note बनाओ")
+        self.assertFalse(file.exists())
+
+    def test_cut_off_answer_is_an_error(self):
+        FakeServer.replies = [[{"message": {"content": "आधा"}}]]
+        with self.assertRaises(AgentError):
+            self.agent().chat([], "hi")
+
+    def test_stop_while_asking_sends_nothing_more(self):
+        FakeServer.replies = [call("run_command", command="x"), say("no")]
+        agent = self.agent()
+        stopped = []
+        agent.cancelled = agent.tools.cancelled = lambda: bool(stopped)
+        agent.tools.ask = lambda *_: stopped.append(1)
+        with self.assertRaises(Cancelled):
+            agent.chat([], "hi")
+        self.assertEqual(len(FakeServer.requests), 1)
+
+    def test_never_ending_tools_stop(self):
+        FakeServer.replies = [call("list_folder", path=str(self.dir)) for _ in range(30)]
+        self.assertIn("रुक गया", self.agent().chat([], "hi")[-1]["content"])
+
+    def test_model_is_downloaded_only_when_missing(self):
+        FakeServer.replies = [[{"status": "x", "total": 20_000_000, "completed": 10_000_000}]]
+        self.agent().prepare()
+        self.assertIn(("status", "डाउनलोड: 50%"), self.events)
+        FakeServer.models = [{"name": self.config["model"]}]
+        self.agent().prepare()
+
+    def test_trim_keeps_the_newest_turn(self):
+        old = [{"role": "user", "content": "a" * 900}, {"role": "assistant", "content": "b"}]
+        new = [
+            {"role": "user", "content": "c"},
+            {"role": "tool", "content": "d" * 900},
+            {"role": "tool", "content": "e" * 900},
+        ]
+        result = trim(old + new, 1000)
+        self.assertEqual(result[0]["content"], "c")
+        self.assertIn("removed", result[1]["content"])
+        self.assertEqual(result[2]["content"], "e" * 900)
+
+
+class ToolsTest(Base):
+    def test_move_is_all_or_nothing_and_never_overwrites(self):
+        a, b, c = (self.dir / name for name in "abc")
+        a.write_text("a")
+        b.write_text("b")
+        moves = [{"source": str(a), "target": str(c)}, {"source": str(b), "target": str(a)}]
+        self.assertIn("Already exists", self.tools.run("move_files", {"moves": moves}))
+        self.assertTrue(a.exists())
+        self.assertEqual(self.asked, [])
+        result = self.tools.run("move_files", {"moves": moves[:1]})
+        self.assertEqual((result, c.read_text()), ("Moved 1 items.", "a"))
+
+    def test_delete_asks(self):
+        file = self.dir / "a"
+        file.write_text("a")
+        self.answer = False
+        self.assertIn("NO", self.tools.run("delete_files", {"paths": [str(file)]}))
+        self.assertTrue(file.exists())
+
+    def test_command_asks(self):
+        self.answer = False
+        self.assertIn("NO", self.tools.run("run_command", {"command": "whoami"}))
+        self.assertEqual(self.asked, ["whoami"])
+
+    def test_network_paths_are_refused(self):
+        for path in (r"\\evil\share\a.txt", "//evil/share", r"\/evil\x"):
+            self.assertIn("not allowed", self.tools.run("read_file", {"path": path}))
+
+    def test_programs_ask_before_opening(self):
+        file = self.dir / "a.bat"
+        file.write_text("x")
+        self.answer = False
+        self.assertIn("NO", self.tools.run("open_file", {"path": str(file)}))
+
+    def test_invented_addresses_ask(self):
+        self.tools.note_user_text("youtube.com खोलो, और https://a.example/x देखो।")
+        with patch.object(tools.webbrowser, "open"):
+            for url in ("https://www.youtube.com/", "https://a.example/x"):
+                self.assertIn("Opened", self.tools.run("open_website", {"url": url}))
+            self.assertEqual(self.asked, [])
+            self.tools.run("open_website", {"url": "https://www.youtube.com/?q=secret"})
+        self.assertEqual(len(self.asked), 1)
+
+    def test_local_addresses_are_refused(self):
+        url = self.config["ollama_url"]
+        self.assertIn("not allowed", self.tools.run("read_page", {"url": url}))
+        self.assertEqual(FakeServer.requests, [])
+
+    def test_trading_bot(self):
+        self.assertIn("7", self.tools.run("trading_bot", {"report": "profit"}))
+        path, headers = FakeServer.requests[0]
+        self.assertEqual((path, headers["Authorization"]), ("/api/v1/profit", "Basic dTpw"))
+        self.assertIn("ERROR", self.tools.run("trading_bot", {"report": "forceexit"}))
+
+    def test_bad_calls_are_reported(self):
+        self.assertIn("ERROR", self.tools.run("run", {}))
+        self.assertIn("ERROR", self.tools.run("read_file", {"wrong": 1}))
+
+    def test_find_and_html(self):
+        (self.dir / "Bijli Bill 2026.pdf").write_text("x")
+        found = self.tools.run("find_files", {"words": "bill bijli", "folder": str(self.dir)})
+        self.assertIn("Bijli Bill 2026.pdf", found)
+        page = "<head><title>t</title></head><p>A &amp; B</p><script>x</script><p>C</p>"
+        self.assertEqual(html_to_text(page), "A & B\nC")
+
+
+if __name__ == "__main__":
+    unittest.main()

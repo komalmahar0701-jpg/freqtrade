@@ -1,0 +1,373 @@
+"""The sidebar window."""
+
+import ctypes
+import queue
+import subprocess
+import sys
+import threading
+import tkinter as tk
+import urllib.error
+from tkinter import messagebox
+
+from agent import CONFIG_FILE, Agent, AgentError, Cancelled, load_config
+
+
+BG, PANEL, FG, DIM = "#17181c", "#24262d", "#ececf1", "#9a9ca8"
+ACCENT, GREEN, RED = "#3b5bdb", "#2b8a3e", "#c92a2a"
+FONT = "Nirmala UI" if sys.platform == "win32" else "FreeSans"
+STRIP = 44
+TOOL_NAMES = {
+    "list_folder": "फ़ोल्डर देख रहा हूँ",
+    "find_files": "फ़ाइल ढूँढ रहा हूँ",
+    "read_file": "फ़ाइल पढ़ रहा हूँ",
+    "write_file": "फ़ाइल लिखना",
+    "move_files": "फ़ाइलें जमाना",
+    "delete_files": "Recycle Bin में डालना",
+    "open_file": "फ़ाइल खोलना",
+    "open_app": "ऐप खोलना",
+    "run_command": "कमांड चलाना",
+    "web_search": "इंटरनेट पर खोज रहा हूँ",
+    "read_page": "वेब पेज पढ़ रहा हूँ",
+    "open_website": "वेबसाइट खोलना",
+    "trading_bot": "ट्रेडिंग बॉट देख रहा हूँ",
+}
+
+
+def work_area(root: tk.Tk) -> tuple[int, int, int, int]:
+    """The screen without the taskbar."""
+    if sys.platform == "win32":
+        from ctypes import wintypes
+
+        rect = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(rect), 0):
+            return rect.left, rect.top, rect.right, rect.bottom
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+
+
+class Question:
+    def __init__(self, title: str, details: str):
+        self.title, self.details = title, details
+        self.answer = False
+        self.done = threading.Event()
+
+
+class Job:
+    """One message being worked on. Stopping it makes the window ignore it from then on."""
+
+    def __init__(self, app: "App", text: str | None):
+        self.app, self.text = app, text
+        self.stopped = threading.Event()
+        self.question: Question | None = None
+
+    def emit(self, kind: str, data=None) -> None:
+        self.app.events.put((self, kind, data))
+
+    def ask(self, title: str, details: str) -> bool:
+        question = Question(title, details)
+        self.emit("ask", question)
+        while not question.done.wait(0.2):
+            if self.stopped.is_set():
+                return False
+        return question.answer
+
+    def run(self) -> None:
+        agent = self.app.agent
+        agent.emit, agent.tools.ask = self.emit, self.ask
+        agent.cancelled = agent.tools.cancelled = self.stopped.is_set
+        try:
+            if self.text is None:
+                agent.prepare()
+                self.emit("ready")
+            else:
+                self.emit("history", agent.chat(self.app.history, self.text))
+        except Cancelled:
+            pass
+        except (AgentError, urllib.error.URLError, OSError) as error:
+            self.emit("error", str(error))
+        except Exception as error:  # a crash must not leave the window waiting forever
+            self.emit("error", f"{type(error).__name__}: {error}")
+        self.emit("end")
+
+
+class App:
+    def __init__(self, root: tk.Tk, config: dict):
+        self.root, self.config = root, config
+        self.events: queue.Queue = queue.Queue()
+        self.history: list[dict] = []
+        self.last_answer = ""
+        self.job: Job | None = None
+        self.new_agent()
+        self.scale = root.winfo_fpixels("1i") / 96
+        self.build()
+        self.dock()
+        self.start(None)
+        root.after(50, self.poll)
+
+    def new_agent(self) -> None:
+        # Every job gets its own Agent, so a stopped one cannot touch the next.
+        known = getattr(self, "agent", None)
+        self.agent = Agent(self.config, None, None)
+        if known:
+            self.agent.tools.user_text = known.tools.user_text
+            self.agent.tools.known_urls = set(known.tools.known_urls)
+
+    # -- window -----------------------------------------------------------
+
+    def button(self, parent, text, command, color=PANEL, **options) -> tk.Button:
+        return tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg=color,
+            fg=FG,
+            activebackground=ACCENT,
+            activeforeground=FG,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            padx=10,
+            pady=4,
+            font=(FONT, 10),
+            cursor="hand2",
+            **options,
+        )
+
+    def text_box(self, parent, height: int, bg: str = PANEL) -> tk.Text:
+        return tk.Text(
+            parent,
+            height=height,
+            width=1,
+            wrap="word",
+            bg=bg,
+            fg=FG,
+            insertbackground=FG,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            padx=10,
+            pady=8,
+            font=(FONT, 11),
+        )
+
+    def build(self) -> None:
+        root = self.root
+        root.title("साथी")
+        root.configure(bg=BG)
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)
+
+        self.strip = self.button(root, "◀\n\nसाथी", self.toggle, ACCENT)
+        self.main = tk.Frame(root, bg=BG)
+
+        top = tk.Frame(self.main, bg=BG)
+        top.pack(fill="x", padx=8, pady=6)
+        tk.Label(top, text="साथी", bg=BG, fg=FG, font=(FONT, 13, "bold")).pack(side="left")
+        for text, command in (
+            ("✕", self.close),
+            ("—", self.toggle),
+            ("⚙", self.settings),
+            ("कॉपी", self.copy),
+            ("नई चैट", self.reset),
+        ):
+            self.button(top, text, command).pack(side="right", padx=2)
+
+        bottom = tk.Frame(self.main, bg=BG)
+        bottom.pack(side="bottom", fill="x", padx=8, pady=8)
+        self.status = tk.Label(bottom, bg=BG, fg=DIM, anchor="w", font=(FONT, 9))
+        self.status.pack(fill="x")
+        self.entry = self.text_box(bottom, 3)
+        self.entry.pack(fill="x", pady=4)
+        self.entry.bind("<Return>", self.on_enter)
+        self.send_button = self.button(bottom, "भेजें", self.send_or_stop, ACCENT)
+        self.send_button.pack(fill="x")
+
+        self.panel = tk.Frame(self.main, bg=PANEL)
+        self.question_title = tk.Label(
+            self.panel, bg=PANEL, fg=FG, font=(FONT, 11, "bold"), justify="left", anchor="w"
+        )
+        self.question_title.pack(fill="x", padx=10, pady=(8, 0))
+        self.question_details = self.text_box(self.panel, 9, BG)
+        self.question_details.pack(fill="x", padx=10, pady=6)
+        row = tk.Frame(self.panel, bg=PANEL)
+        row.pack(fill="x", padx=10, pady=(0, 8))
+        self.yes = self.button(row, "हाँ, करो", lambda: self.answer(True), GREEN)
+        self.yes.pack(side="left", expand=True, fill="x", padx=(0, 4))
+        self.no = self.button(row, "नहीं", lambda: self.answer(False), RED)
+        self.no.pack(side="left", expand=True, fill="x")
+
+        self.bottom = bottom
+        self.log = self.text_box(self.main, 1, BG)
+        self.log.pack(fill="both", expand=True)
+        self.log.tag_config("user", background=PANEL, lmargin1=40, lmargin2=40, spacing1=8)
+        self.log.tag_config("agent", spacing1=8)
+        self.log.tag_config("info", foreground=DIM, font=(FONT, 9))
+        self.log.tag_config("error", foreground="#ff8787")
+        self.log.configure(state="disabled")
+        self.write("नमस्ते! बताइए, क्या करना है?\n", "agent")
+
+        self.open = True
+        self.main.pack(fill="both", expand=True)
+        root.after(300, self.entry.focus_force)
+
+    def dock(self) -> None:
+        left, top, right, bottom = work_area(self.root)
+        width = int((self.config["width"] if self.open else STRIP) * self.scale)
+        x = left if self.config["side"] == "left" else right - width
+        self.root.geometry(f"{width}x{bottom - top}+{x}+{top}")
+        self.question_title.configure(wraplength=max(width - 40, 100))
+
+    def toggle(self) -> None:
+        self.open = not self.open
+        if self.open:
+            self.strip.pack_forget()
+            self.main.pack(fill="both", expand=True)
+            self.entry.focus_force()
+        else:
+            self.main.pack_forget()
+            self.strip.pack(fill="both", expand=True)
+        self.dock()
+
+    def write(self, text: str, tag: str) -> None:
+        self.log.configure(state="normal")
+        self.log.insert("end", text, tag)
+        self.log.configure(state="disabled")
+        self.log.see("end")
+
+    # -- buttons ----------------------------------------------------------
+
+    def close(self) -> None:
+        if self.job:
+            self.job.stopped.set()
+        self.root.destroy()
+
+    def settings(self) -> None:
+        if sys.platform == "win32":
+            subprocess.Popen(["notepad.exe", str(CONFIG_FILE)])
+        self.write(f"\nसेटिंग: {CONFIG_FILE}\nसेव करके ऐप बंद करें और फिर चलाएँ।\n", "info")
+
+    def copy(self) -> None:
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.last_answer)
+        self.status.configure(text="आख़िरी जवाब कॉपी हो गया")
+
+    def reset(self) -> None:
+        self.stop()
+        self.history = []
+        self.agent = Agent(self.config, None, None)
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.configure(state="disabled")
+        self.write("नई चैट। बताइए, क्या करना है?\n", "agent")
+
+    def on_enter(self, event) -> str | None:
+        if event.state & 1:  # Shift+Enter makes a new line
+            return None
+        if not self.job:
+            self.send_or_stop()
+        return "break"
+
+    def send_or_stop(self) -> None:
+        if self.job:
+            self.stop()
+            self.write("\nरोक दिया।\n", "info")
+            return
+        text = self.entry.get("1.0", "end").strip()
+        if text:
+            self.entry.delete("1.0", "end")
+            self.write(f"\n{text}\n", "user")
+            self.start(text)
+
+    # -- work -------------------------------------------------------------
+
+    def start(self, text: str | None) -> None:
+        self.new_agent()
+        self.last_answer = "" if text else self.last_answer
+        self.answering = False
+        self.job = Job(self, text)
+        self.send_button.configure(text="रोकें", bg=RED)
+        self.status.configure(text="सोच रहा हूँ…" if text else "तैयार हो रहा हूँ…")
+        threading.Thread(target=self.job.run, daemon=True).start()
+
+    def stop(self) -> None:
+        if self.job:
+            self.job.stopped.set()
+            self.finish()
+
+    def finish(self) -> None:
+        self.job = None
+        self.panel.pack_forget()
+        self.send_button.configure(text="भेजें", bg=ACCENT)
+        self.status.configure(text="")
+
+    def answer(self, value: bool) -> None:
+        if self.job and self.job.question:
+            question, self.job.question = self.job.question, None
+            self.panel.pack_forget()
+            self.write(f"{'✔ हाँ' if value else '✖ नहीं'}: {question.title}\n", "info")
+            question.answer = value
+            question.done.set()
+
+    def show_question(self, question: Question) -> None:
+        self.job.question = question
+        if not self.open:
+            self.toggle()
+        self.question_title.configure(text=question.title)
+        self.question_details.configure(state="normal")
+        self.question_details.delete("1.0", "end")
+        self.question_details.insert("1.0", question.details)
+        self.question_details.configure(state="disabled")
+        self.panel.pack(side="bottom", fill="x", padx=8, before=self.log)
+        self.status.configure(text="आपके जवाब का इंतज़ार है")
+
+    def handle(self, kind: str, data) -> None:
+        if kind == "text":
+            if not self.answering:
+                self.answering = True
+                self.last_answer = ""
+                self.write("\n", "agent")
+            self.last_answer += data
+            self.write(data, "agent")
+        elif kind == "tool":
+            self.answering = False
+            self.write(f"\n• {TOOL_NAMES.get(data, data)}", "info")
+        elif kind == "tool_done":
+            self.write(" ✓\n" if data == "ok" else " ✗ नहीं हुआ\n", "info")
+            self.status.configure(text="सोच रहा हूँ…")
+        elif kind == "ask":
+            self.write("\n", "info")
+            self.show_question(data)
+        elif kind == "status":
+            self.status.configure(text=data)
+        elif kind == "history":
+            self.history = data
+            self.write("\n", "agent")
+        elif kind in ("info", "error"):
+            self.write(f"\n{data}\n", kind)
+        elif kind == "ready":
+            self.write("\nतैयार हूँ।\n", "info")
+        elif kind == "end":
+            self.finish()
+
+    def poll(self) -> None:
+        while not self.events.empty():
+            job, kind, data = self.events.get()
+            if job is self.job:
+                self.handle(kind, data)
+        self.root.after(50, self.poll)
+
+
+def main() -> None:
+    if sys.platform == "win32":
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    root = tk.Tk()
+    try:
+        App(root, load_config())
+    except Exception as error:  # there is no console, so a silent exit would explain nothing
+        root.withdraw()
+        messagebox.showerror("साथी", str(error))
+        return
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

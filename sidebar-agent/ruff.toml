@@ -1,0 +1,8 @@
+extend = "../pyproject.toml"
+
+[lint]
+# Hindi text, fixed-scheme local URLs and subprocess calls are intended here.
+extend-ignore = ["RUF001", "RUF003", "S310", "S314", "S603", "S607", "S606"]
+
+[lint.per-file-ignores]
+"test_agent.py" = ["S101", "S105", "S106"]
