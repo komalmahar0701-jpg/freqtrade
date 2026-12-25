@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+import agent as agent_module
 import tools
 from agent import DEFAULTS, Agent, AgentError, Cancelled, trim
 from tools import Tools, html_to_text
@@ -17,6 +18,7 @@ class FakeServer(BaseHTTPRequestHandler):
     replies: list = []
     requests: list = []
     models: list = []
+    crash = False
 
     def log_message(self, *args):
         pass
@@ -32,6 +34,11 @@ class FakeServer(BaseHTTPRequestHandler):
         self.send({"models": self.models} if "tags" in self.path else {"trade_count": 7})
 
     def do_POST(self):
+        if self.crash:
+            self.send_response(500)
+            self.end_headers()
+            self.wfile.write(b'{"error":"CUDA error: shared object initialization failed"}')
+            return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.requests.append((self.path, body))
         self.send(*self.replies.pop(0))
@@ -88,6 +95,29 @@ class AgentTest(Base):
         FakeServer.replies = [call("write_file", path=str(file), content="x"), say("ठीक है")]
         self.agent().chat([], "note बनाओ")
         self.assertFalse(file.exists())
+
+    def test_graphics_card_crash_moves_to_the_processor(self):
+        class Broken(FakeServer):
+            crash = True
+
+        broken = ThreadingHTTPServer(("127.0.0.1", 0), Broken)
+        threading.Thread(target=broken.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(broken.server_close)
+        self.addCleanup(broken.shutdown)
+        good = self.config["ollama_url"]
+        self.config["ollama_url"] = f"http://127.0.0.1:{broken.server_port}"
+        FakeServer.models = [{"name": self.config["model"]}]
+        FakeServer.replies = [say("ठीक हूँ")]
+        saved = self.dir / "config.json"
+        saved.write_text('{"side": "left"}')
+        with (
+            patch.object(agent_module, "CPU_URL", good),
+            patch.object(agent_module, "CONFIG_FILE", saved),
+        ):
+            history = self.agent().chat([], "कैसे हो")
+        self.assertEqual(history[-1]["content"], "ठीक हूँ")
+        self.assertEqual(FakeServer.requests[-1][1]["options"]["num_gpu"], 0)
+        self.assertEqual(json.loads(saved.read_text()), {"side": "left", "cpu_only": True})
 
     def test_cut_off_answer_is_an_error(self):
         FakeServer.replies = [[{"message": {"content": "आधा"}}]]
