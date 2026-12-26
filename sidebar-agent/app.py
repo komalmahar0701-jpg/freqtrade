@@ -23,7 +23,7 @@ from agent import (
     load_config,
     save_setting,
 )
-from dictation import dictate
+from dictation import dictate, wants_to_stop
 from screen import ScreenError, Window, current_window
 from voice import MICROPHONE_HELP, Voice, VoiceError
 
@@ -115,13 +115,7 @@ class Job:
             elif self.kind == "listen":
                 status = partial(self.emit, "status")
                 heard = self.app.voice.listen(status, self.stopped.is_set)
-                self.emit(
-                    *(
-                        ("heard", heard)
-                        if heard
-                        else ("info", f"कुछ सुनाई नहीं दिया। {MICROPHONE_HELP}")
-                    )
-                )
+                self.emit("heard", heard)
             elif self.kind == "dictate":
                 dictate(self.app.voice, self.app.target, self.emit, self.stopped.is_set)
             else:
@@ -147,6 +141,8 @@ class App:
         self.job: Job | None = None
         self.voice = Voice(CONFIG_FILE.parent / "voice")
         self.speaking = False
+        self.talking = False  # a conversation: listen again after every answer
+        self.silences = 0
         self.target: Window | None = None  # where the user worked last
         self.speed = ""
         self.new_agent()
@@ -239,7 +235,7 @@ class App:
         self.entry.bind("<Return>", self.on_enter)
         buttons = tk.Frame(bottom, bg=BG)
         buttons.pack(fill="x")
-        self.mic_button = self.button(buttons, "🎤 बोलें", self.listen)
+        self.mic_button = self.button(buttons, "🎤 बात करें", self.listen)
         self.mic_button.pack(side="left", padx=(0, 4))
         self.button(buttons, "⌨", self.dictate).pack(side="left", padx=(0, 4))
         self.button(buttons, "📎", self.attach).pack(side="left", padx=(0, 4))
@@ -344,7 +340,7 @@ class App:
     def submit(self, text: str, speaking: bool, kind: str = "chat") -> None:
         """Questions that were spoken are also answered aloud."""
         self.voice.hush()
-        self.speaking = speaking
+        self.speaking = speaking or self.talking
         self.write(f"\n{text}\n", "user")
         self.start(kind, text)
 
@@ -363,6 +359,8 @@ class App:
         if not self.job:
             if not self.voice.folder.exists():
                 self.write("\nपहली बार आवाज़ के लिए लगभग 630 MB डाउनलोड होगा।\n", "info")
+            self.talking = True
+            self.silences = 0
             self.start("listen")
 
     def watch_window(self) -> None:
@@ -399,6 +397,7 @@ class App:
         self.new_agent()
         self.last_answer = "" if kind in ("chat", "team") else self.last_answer
         self.answering = False
+        self.agent.spoken = self.speaking
         self.job = Job(self, kind, text)
         self.send_button.configure(text="रोकें", bg=RED)
         self.status.configure(text="तैयार हो रहा हूँ…" if kind == "prepare" else "सोच रहा हूँ…")
@@ -406,6 +405,7 @@ class App:
 
     def stop(self) -> None:
         self.voice.hush()
+        self.talking = False
         if self.job:
             self.job.stopped.set()
             self.finish()
@@ -461,6 +461,8 @@ class App:
         elif kind == "ask":
             self.write("\n", "info")
             self.show_question(data)
+            if self.speaking:
+                self.voice.say(f"{data.title} स्क्रीन पर हाँ या नहीं दबाइए।", last=True)
         elif kind == "status":
             self.status.configure(text=data)
         elif kind == "history":
@@ -470,18 +472,49 @@ class App:
             self.write("\n", "agent")
         elif kind in ("info", "error"):
             self.write(f"\n{data}\n", kind)
+            if kind == "error" and self.talking:
+                self.talking = False
+                self.voice.say("कुछ गड़बड़ हुई। स्क्रीन पर देखिए।", last=True)
         elif kind == "ready":
             self.write("\nतैयार हूँ।\n", "info")
             if self.agent.config["autopilot"]:
                 self.write(f"{AUTOPILOT_ON}\n", "info")
         elif kind == "heard":
             self.finish()
-            self.submit(data, speaking=True)
+            self.heard(data)
         elif kind == "speed":
             self.speed = data
         elif kind == "end":
             self.finish()
             self.status.configure(text=self.speed)
+            if self.talking:
+                self.listen_again()
+
+    def heard(self, text: str) -> None:
+        self.silences = 0 if text else self.silences + 1
+        if wants_to_stop(text):
+            self.talking = False
+            self.write(f"\n{text}\n", "user")
+            self.write("\nठीक है।\n", "agent")
+            self.voice.say("ठीक है।", last=True)
+        elif text:
+            self.submit(text, speaking=True)
+        elif self.silences < 2:
+            self.start("listen")
+        else:
+            self.talking = False
+            self.write("\nकुछ सुनाई नहीं दिया, इसलिए बातचीत रोक दी।\n", "info")
+            self.write(f"{MICROPHONE_HELP}\n", "info")
+
+    def listen_again(self) -> None:
+        """Once the answer has been spoken, so that it does not hear itself."""
+        if not self.talking or self.job:
+            return
+        if self.voice.busy:
+            self.status.configure(text="बोल रहा हूँ… (बीच में बोलना हो तो 🎤 दबाएँ)")
+            self.root.after(200, self.listen_again)
+        else:
+            self.start("listen")
 
     def attach(self) -> None:
         path = tkinter.filedialog.askopenfilename(parent=self.root, title="फ़ोटो या फ़ाइल चुनें")

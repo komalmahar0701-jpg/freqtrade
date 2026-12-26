@@ -195,6 +195,11 @@ class Voice:
             self.worker = threading.Thread(target=self._speak_all, daemon=True)
             self.worker.start()
 
+    @property
+    def busy(self) -> bool:
+        """Still speaking, or about to."""
+        return self.sentences.unfinished_tasks > 0
+
     def hush(self) -> None:
         self.turn += 1
         self.waiting = ""
@@ -203,10 +208,12 @@ class Voice:
         player = Player(self.speaker.rate)
         while True:
             turn, sentence = self.sentences.get()
-            if turn != self.turn:
-                continue
             try:
+                if turn != self.turn:
+                    continue
                 samples = self.speaker.speak(sentence).tobytes()
                 player.play(samples, lambda turn=turn: turn != self.turn)
             except Exception:  # no speakers: the answer is on the screen anyway
                 time.sleep(0.1)
+            finally:
+                self.sentences.task_done()

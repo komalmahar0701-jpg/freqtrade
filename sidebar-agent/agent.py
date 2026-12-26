@@ -42,6 +42,9 @@ plus anything that you could not do."""
 CHECK = """[Automatic check, not from the user] Is everything the user asked for finished? If \
 something is left that you can do with the tools, do it now without asking. If it is finished, \
 was only talk, or only the user can continue, answer with the single word DONE."""
+SPOKEN = """
+[This is a spoken conversation. Answer like a friendly person on the phone: one to three short \
+sentences in Hindi, in Devanagari only, no lists. Put long results in a file and say so.]"""
 # Answers that only promise or ask, instead of doing.
 PROMISE = re.compile(r"\?\s*$|ूँगा|ूंगा|ूँगी|ूंगी|रहा हूँ|रहा हूं|\b(unga|I will|I'll)\b")
 MAX_HISTORY = 12000
@@ -147,6 +150,7 @@ class Agent:
         self.emit = emit
         self.cancelled = cancelled
         self.speed = 0.0
+        self.spoken = False
         self.tools = Tools(config, ask, cancelled)
         self.tools.see = self._see
 
@@ -352,7 +356,8 @@ class Agent:
         # The time goes here, not in the system prompt: a changing system prompt would make
         # the model read all of the tool descriptions again for every message.
         now = f"{datetime.now().astimezone():%A, %d %B %Y, %H:%M}"
-        messages = [*history, {"role": "user", "content": f"{text}\n\n[Time now: {now}]"}]
+        note = f"[Time now: {now}]" + (SPOKEN if self.spoken else "")
+        messages = [*history, {"role": "user", "content": f"{text}\n\n{note}"}]
         auto = self.config["autopilot"]
         steps = AUTOPILOT_STEPS if auto else MAX_STEPS
         checks, used_tools, checking = 3 if auto else 0, False, False
