@@ -47,6 +47,7 @@ TOOL_NAMES = {
     "run_command": "कमांड चलाना",
     "web_search": "इंटरनेट पर खोज रहा हूँ",
     "news_search": "ताज़ा खबरें देख रहा हूँ",
+    "ask_claude": "Claude से पूछ रहा हूँ (कुछ मिनट लग सकते हैं)",
     "look_at_picture": "फ़ोटो देख रहा हूँ",
     "look_at_screen": "स्क्रीन देखना",
     "read_page": "वेब पेज पढ़ रहा हूँ",

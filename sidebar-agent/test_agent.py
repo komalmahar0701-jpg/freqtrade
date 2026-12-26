@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 
 import agent as agent_module
 import checkup
+import claude_link
 import dictation
 import screen
 import tools
@@ -416,6 +417,43 @@ class DictationTest(unittest.TestCase):
             with self.assertRaises(screen.ScreenError):
                 self.dictate(["x"], **arguments)
             self.assertEqual(self.typed, [])
+
+
+class ClaudeTest(Base):
+    def test_remembers_the_conversation_and_asks_first(self):
+        self.config["autopilot"] = True
+        runs = []
+
+        def run(command, message, folder, cancelled):
+            runs.append((command, message))
+            return {
+                "is_error": False,
+                "result": "जवाब",
+                "session_id": "0" * 8 + "-0000" * 3 + "-" + "0" * 12,
+            }
+
+        with (
+            patch.object(tools, "known_folders", lambda: {"Documents": self.dir}),
+            patch.multiple(claude_link, find=lambda: "claude", _run=run),
+        ):
+            self.tools.note_user_text("क्लॉड को समझाओ कि मुझे योजना चाहिए")
+            for _ in range(2):
+                self.assertIn("जवाब", self.tools.run("ask_claude", {"message": "योजना"}))
+            self.assertEqual(self.asked, [])
+            self.assertNotIn("--resume", runs[0][0])
+            self.assertIn("--resume", runs[1][0])
+            self.tools.note_user_text("योजना बनाओ")
+            self.answer = False
+            self.assertIn("NO", self.tools.run("ask_claude", {"message": "राज़"}))
+        self.assertEqual(len(runs), 2)
+
+    def test_says_when_the_login_is_missing(self):
+        failed = {"is_error": True, "result": "Not logged in · Please run /login"}
+        with (
+            patch.multiple(claude_link, find=lambda: "claude", _run=lambda *_: failed),
+            self.assertRaisesRegex(claude_link.ClaudeError, "must run claude once"),
+        ):
+            claude_link.ask("x", self.dir)
 
 
 class InternetTest(Base):

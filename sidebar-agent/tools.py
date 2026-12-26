@@ -22,6 +22,7 @@ from urllib.parse import quote_plus, urlsplit
 from xml.etree import ElementTree
 
 import checkup
+import claude_link
 import picture
 import screen
 from routines import DAYS, Routines
@@ -170,6 +171,7 @@ class Tools:
         self.cancelled = cancelled
         self.see = None  # set by the agent: (picture, question) -> description
         self.user_text = ""
+        self.wish = ""  # what the user typed or said for this task
         self.known_urls: set[str] = set()
         self.routines = Routines(Path.home() / ".sidebar-agent" / "routines.json")
         self.allowed_windows: set[int] = set()
@@ -178,6 +180,7 @@ class Tools:
     # -- plumbing ---------------------------------------------------------
 
     def note_user_text(self, text: str) -> None:
+        self.wish = text
         self.user_text += "\n" + text.lower()
         self.known_urls.update(
             url.rstrip(".,;:!?)।") for url in re.findall(r"https?://[^\s<>\"']+", text)
@@ -191,7 +194,12 @@ class Tools:
         except screen.UserTookMouse as error:
             self.user_took_mouse = True
             return f"ERROR: {error}"
-        except (ToolError, screen.ScreenError, picture.PictureError) as error:
+        except (
+            ToolError,
+            screen.ScreenError,
+            picture.PictureError,
+            claude_link.ClaudeError,
+        ) as error:
             return f"ERROR: {error}"
         except Exception as error:  # the model should hear about any failure
             return f"ERROR: {type(error).__name__}: {error}"
@@ -424,6 +432,16 @@ class Tools:
         if not results:
             raise ToolError("No news from the last 3 days. Try other words or web_search.")
         return "\n".join(f"{r.get('title', '')} ({r.get('pubdate', '')[:16]})" for r in results)
+
+    # -- Claude -----------------------------------------------------------
+
+    def ask_claude(self, message: str) -> str:
+        """The text leaves this computer, so it needs the user's word: said or clicked."""
+        wanted = re.search(r"cl[ao]u?de?\b|क्ल[ाॉो]+ड", self.wish, re.IGNORECASE)
+        self._confirm_unless_auto("यह Claude को भेजूँ?", message, bool(wanted))
+        folder = known_folders()["Documents"] / "Saathi-Claude"
+        answer = claude_link.ask(message, folder, self.cancelled)
+        return f"Claude answered (its files are in {folder}):\n{answer}"
 
     # -- pictures ---------------------------------------------------------
 
@@ -658,6 +676,11 @@ SCHEMAS = {
     "news_search": _schema(
         "Headlines of the last 3 days with source and date.",
         query="A few words, Hindi or English, e.g. जयपुर प्रॉपर्टी",
+    ),
+    "ask_claude": _schema(
+        "Give work to Claude, a much more capable AI, and get its answer. It remembers earlier "
+        "messages, searches the web and writes files, but cannot see this chat.",
+        message="Everything the user explained, complete, in the user's words, with all facts",
     ),
     "look_at_picture": _schema(
         "See a photo or picture file and answer a question about it.",
