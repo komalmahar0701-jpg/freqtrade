@@ -18,14 +18,16 @@ import webbrowser
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote_plus, urlsplit
 from xml.etree import ElementTree
 
+import picture
 import screen
 from routines import DAYS, Routines
 
 
 MAX_OUTPUT = 4000
+PICTURES = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"}
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SKIP_DIRS = {"appdata", "node_modules", ".git", ".venv", "venv", "__pycache__", "$recycle.bin"}
 # Files that open in a viewer. Everything else could execute code, so it needs a yes.
@@ -136,11 +138,29 @@ def html_to_text(page: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def read_feed(url: str, limit: int) -> list[dict]:
+    """News and search results as RSS, which needs nothing but Python itself."""
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        data = response.read(3_000_000)
+    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+        raise ToolError("The answer was not a list of results.")
+    results = []
+    for item in ElementTree.fromstring(data).iter("item"):
+        result = {
+            child.tag.rsplit("}", 1)[-1].lower(): " ".join(html_to_text(child.text or "").split())
+            for child in item
+        }
+        results.append(result)
+    return results[:limit]
+
+
 class Tools:
     def __init__(self, config: dict, ask, cancelled=lambda: False):
         self.config = config
         self.ask = ask
         self.cancelled = cancelled
+        self.see = None  # set by the agent: (picture, question) -> description
         self.user_text = ""
         self.known_urls: set[str] = set()
         self.routines = Routines(Path.home() / ".sidebar-agent" / "routines.json")
@@ -159,7 +179,7 @@ class Tools:
             return f"ERROR: there is no tool named {name}"
         try:
             result = getattr(self, name)(**arguments)
-        except (ToolError, screen.ScreenError) as error:
+        except (ToolError, screen.ScreenError, picture.PictureError) as error:
             return f"ERROR: {error}"
         except Exception as error:  # the model should hear about any failure
             return f"ERROR: {type(error).__name__}: {error}"
@@ -347,11 +367,47 @@ class Tools:
     # -- internet ---------------------------------------------------------
 
     def web_search(self, query: str) -> str:
-        from ddgs import DDGS
+        try:
+            from ddgs import DDGS
 
-        results = DDGS().text(query, max_results=6)
-        self.known_urls.update(result["href"] for result in results)
-        return "\n\n".join(f"{r['title']}\n{r['href']}\n{r['body']}" for r in results)
+            found = DDGS().text(query, max_results=6)
+            results = [(r["title"], r["href"], r["body"]) for r in found]
+        except Exception as error:  # also when Windows blocks a part of this library
+            try:
+                url = f"https://www.bing.com/search?format=rss&q={quote_plus(query)}"
+                found = read_feed(url, 6)
+            except Exception as second:
+                raise ToolError(f"Search failed: {error}; {second}") from second
+            results = [
+                (r.get("title", ""), r.get("link", ""), r.get("description", "")) for r in found
+            ]
+        if not results:
+            raise ToolError("Nothing was found. Try other words.")
+        self.known_urls.update(result[1] for result in results)
+        return "\n\n".join("\n".join(result) for result in results)
+
+    def news_search(self, query: str) -> str:
+        url = f"https://news.google.com/rss/search?q={quote_plus(query)}+when:3d"
+        try:
+            results = read_feed(f"{url}&hl=hi&gl=IN&ceid=IN:hi", 8)
+        except (OSError, ElementTree.ParseError) as error:
+            raise ToolError(f"The news could not be loaded: {error}") from error
+        if not results:
+            raise ToolError("No news from the last 3 days. Try other words or web_search.")
+        return "\n".join(f"{r.get('title', '')} ({r.get('pubdate', '')[:16]})" for r in results)
+
+    # -- pictures ---------------------------------------------------------
+
+    def look_at_picture(self, path: str, question: str) -> str:
+        file = resolve(path)
+        if file.suffix.lower() not in PICTURES or not file.is_file():
+            raise ToolError("This is not a picture file. Use find_files to get the right path.")
+        return self.see(picture.photo(file), question)
+
+    def look_at_screen(self, question: str) -> str:
+        self._confirm("आपकी स्क्रीन देखूँ?", "तस्वीर कंप्यूटर से बाहर नहीं जाती।")
+        time.sleep(0.5)
+        return self.see(picture.screenshot(), question)
 
     def read_page(self, url: str) -> str:
         self._confirm_url(url)
@@ -526,6 +582,18 @@ SCHEMAS = {
         "Run a Windows PowerShell command. Only when no other tool fits.", command="The command"
     ),
     "web_search": _schema("Search the internet.", query="Search words, without private data"),
+    "news_search": _schema(
+        "Headlines of the last 3 days with source and date.",
+        query="A few words, Hindi or English, e.g. जयपुर प्रॉपर्टी",
+    ),
+    "look_at_picture": _schema(
+        "See a photo or picture file and answer a question about it.",
+        path="Picture file",
+        question="What to find out, in English",
+    ),
+    "look_at_screen": _schema(
+        "See what is on the user's screen now.", question="What to find out, in English"
+    ),
     "read_page": _schema("Read the text of a web page.", url="Full address"),
     "open_website": _schema("Open a web page in the user's browser.", url="Full address"),
     "list_windows": _schema("List the open windows."),

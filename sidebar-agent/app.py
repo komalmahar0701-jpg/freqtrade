@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+import tkinter.filedialog
 import traceback
 import urllib.error
 from datetime import datetime
@@ -41,6 +42,9 @@ TOOL_NAMES = {
     "open_app": "ऐप खोलना",
     "run_command": "कमांड चलाना",
     "web_search": "इंटरनेट पर खोज रहा हूँ",
+    "news_search": "ताज़ा खबरें देख रहा हूँ",
+    "look_at_picture": "फ़ोटो देख रहा हूँ",
+    "look_at_screen": "स्क्रीन देखना",
     "read_page": "वेब पेज पढ़ रहा हूँ",
     "open_website": "वेबसाइट खोलना",
     "list_windows": "खुली विंडो देख रहा हूँ",
@@ -221,6 +225,7 @@ class App:
         buttons.pack(fill="x")
         self.mic_button = self.button(buttons, "🎤 बोलें", self.listen)
         self.mic_button.pack(side="left", padx=(0, 4))
+        self.button(buttons, "📎", self.attach).pack(side="left", padx=(0, 4))
         self.send_button = self.button(buttons, "भेजें", self.send_or_stop, ACCENT)
         self.send_button.pack(side="left", expand=True, fill="x")
 
@@ -402,7 +407,8 @@ class App:
             self.answering = False
             self.write(f"\n• {TOOL_NAMES.get(data, data)}", "info")
         elif kind == "tool_done":
-            self.write(" ✓\n" if data == "ok" else " ✗ नहीं हुआ\n", "info")
+            reason = data.removeprefix("ERROR: ")[:160]
+            self.write(" ✓\n" if data == "ok" else f" ✗ नहीं हुआ: {reason}\n", "info")
             self.status.configure(text="सोच रहा हूँ…")
         elif kind == "ask":
             self.write("\n", "info")
@@ -426,6 +432,12 @@ class App:
         elif kind == "end":
             self.finish()
             self.status.configure(text=self.speed)
+
+    def attach(self) -> None:
+        path = tkinter.filedialog.askopenfilename(parent=self.root, title="फ़ोटो या फ़ाइल चुनें")
+        if path:
+            self.entry.insert("end", f'\n"{Path(path)}"')
+            self.entry.focus_force()
 
     def run_routine(self) -> None:
         """Every 20 seconds: start an automatic task that is due, if nothing else is going on."""

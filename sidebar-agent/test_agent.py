@@ -1,8 +1,10 @@
 """Run with: python -m unittest   (uses a fake Ollama and a fake Freqtrade)"""
 
 import hashlib
+import io
 import json
 import shutil
+import sys
 import tarfile
 import tempfile
 import threading
@@ -285,6 +287,38 @@ class AutomationTest(Base):
     def test_the_windows_key_is_not_available(self):
         with self.assertRaises(screen.ScreenError):
             screen.parse_keys("win+r")
+
+
+class InternetTest(Base):
+    def test_search_without_the_blocked_library(self):
+        feed = (
+            "<rss><channel><item><title>Jaipur &amp; plots</title><link>https://a.in/1</link>"
+            "<description>&lt;b&gt;New&lt;/b&gt; rates</description></item></channel></rss>"
+        )
+        asked = []
+
+        def urlopen(request, timeout):
+            asked.append(request.full_url)
+            return io.BytesIO(feed.encode())
+
+        with (
+            patch.dict(sys.modules, {"ddgs": None}),
+            patch.object(tools.urllib.request, "urlopen", urlopen),
+        ):
+            result = self.tools.run("web_search", {"query": "जयपुर प्लॉट"})
+            news = self.tools.run("news_search", {"query": "property"})
+        self.assertEqual(result, "Jaipur & plots\nhttps://a.in/1\nNew rates")
+        self.assertIn("Jaipur & plots", news)
+        self.assertTrue(asked[1].startswith("https://news.google.com/rss/search?q=property"))
+
+    def test_only_pictures_are_looked_at(self):
+        (self.dir / "a.txt").write_text("x")
+        self.tools.see = lambda *_: "seen"
+        call = {"path": str(self.dir / "a.txt"), "question": "?"}
+        self.assertIn("ERROR", self.tools.run("look_at_picture", call))
+        (self.dir / "a.webp").write_bytes(b"x")
+        call["path"] = str(self.dir / "a.webp")
+        self.assertEqual(self.tools.run("look_at_picture", call), "seen")
 
 
 class VoiceTest(unittest.TestCase):
