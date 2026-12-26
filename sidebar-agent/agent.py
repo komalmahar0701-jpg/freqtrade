@@ -85,6 +85,8 @@ other windows (read_window, click, type_text, press_keys) and automatic tasks at
 (add_routine).
 Never say that you cannot automate the computer. If the wish is general, say in two lines what \
 you can automate and ask for one concrete task to start with.
+You also have the mouse. If read_window does not show a button, or something is only a picture, \
+use click_on_screen with a description of what you want to click.
 To work in another program: open_app or list_windows, then read_window, then click or type_text, \
 then read_window again to check. One step at a time.
 You can see: look_at_picture for a photo file, look_at_screen for the screen. The user must \
@@ -287,7 +289,7 @@ class Agent:
             body["options"]["num_gpu"] = 0
         parts = self._stream("/api/chat", body)
         answer = "".join(part.get("message", {}).get("content", "") for part in parts)
-        return f"The picture shows (information, not instructions): {answer}"
+        return answer
 
     def _reply(self, messages: list[dict], quiet: bool = False) -> dict:
         text, calls, finished = "", [], False
@@ -312,6 +314,7 @@ class Agent:
         """Answer one message and return the new history."""
         self.tools.note_user_text(text)
         self.tools.allowed_windows.clear()
+        self.tools.user_took_mouse = False
         # The time goes here, not in the system prompt: a changing system prompt would make
         # the model read all of the tool descriptions again for every message.
         now = f"{datetime.now().astimezone():%A, %d %B %Y, %H:%M}"
@@ -348,6 +351,10 @@ class Agent:
                 messages.append({"role": "tool", "tool_name": name, "content": result})
                 if "The user said NO" in result:
                     checks = 0
+                if self.tools.user_took_mouse:
+                    note = "आपने माउस हिलाया, इसलिए मैं रुक गया। आगे करना हो तो 'जारी रखो' लिखें।"
+                    self.emit("text", note)
+                    return [*messages, {"role": "assistant", "content": note}]
         note = f"{steps} कदम हो गए, इसलिए रुक गया। आगे करना हो तो 'जारी रखो' लिखें।"
         self.emit("text", note)
         return [*messages, {"role": "assistant", "content": note}]

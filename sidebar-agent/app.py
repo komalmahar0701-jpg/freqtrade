@@ -52,6 +52,8 @@ TOOL_NAMES = {
     "list_windows": "खुली विंडो देख रहा हूँ",
     "read_window": "विंडो पढ़ रहा हूँ",
     "click": "क्लिक करना",
+    "click_on_screen": "माउस से क्लिक करना",
+    "scroll": "स्क्रॉल करना",
     "type_text": "टाइप करना",
     "press_keys": "बटन दबाना",
     "add_routine": "अपने-आप वाला काम बनाना",

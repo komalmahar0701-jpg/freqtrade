@@ -10,6 +10,10 @@ class ScreenError(Exception):
     pass
 
 
+class UserTookMouse(ScreenError):
+    pass
+
+
 # Typing here would get around the question that is asked before every command.
 FORBIDDEN = {
     *("cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "conhost.exe", "wt.exe"),
@@ -179,6 +183,70 @@ def type_text(window: Window, text: str, cancelled) -> None:
         time.sleep(0.005)
 
 
+def _mouse(flags: int, data: int = 0) -> None:
+    item = _Input()
+    item.value.mouse = _Mouse(0, 0, data & 0xFFFFFFFF, flags, 0, 0)
+    if _user32().SendInput(1, ctypes.byref(item), ctypes.sizeof(_Input)) != 1:
+        raise ScreenError("Windows blocked the mouse.")
+
+
+def size() -> tuple[int, int]:
+    """Of the main screen, in the pixels that the mouse uses."""
+    user32 = _user32()
+    return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+
+
+def window_at(x: int, y: int) -> Window:
+    """The window under this point; refuses those that must not be operated."""
+    user32 = _user32()
+    handle = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(x, y)), 2)
+    process, title = wintypes.DWORD(), ctypes.create_unicode_buffer(300)
+    user32.GetWindowThreadProcessId(wintypes.HWND(handle), ctypes.byref(process))
+    user32.GetWindowTextW(wintypes.HWND(handle), title, 300)
+    program = _program(process.value)
+    if not program or program in FORBIDDEN:
+        raise ScreenError("The window at this place must not be operated by you.")
+    return Window(handle, title.value, program)
+
+
+def glide(x: int, y: int) -> None:
+    """Moves the mouse visibly. If the user moves it too, the user wins."""
+    user32, at = _user32(), wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(at))
+    start, steps = (at.x, at.y), 30
+    for step in range(1, steps + 1):
+        part = step / steps
+        part = part * part * (3 - 2 * part)  # starts and stops softly
+        to = [round(a + (b - a) * part) for a, b in zip(start, (x, y), strict=True)]
+        user32.SetCursorPos(*to)
+        time.sleep(0.015)
+        user32.GetCursorPos(ctypes.byref(at))
+        if abs(at.x - to[0]) > 20 or abs(at.y - to[1]) > 20:
+            raise UserTookMouse("The user moved the mouse, so I stopped.")
+
+
+def use_mouse(x: int, y: int, how: str = "click") -> None:
+    glide(x, y)
+    down, up = (8, 16) if how == "right" else (2, 4)
+    for _ in range(2 if how == "double" else 1):
+        _mouse(down)
+        _mouse(up)
+        time.sleep(0.05)
+
+
+def scroll(window: Window, direction: str) -> None:
+    activate(window)
+    box = wintypes.RECT()
+    _user32().GetWindowRect(wintypes.HWND(window.handle), ctypes.byref(box))
+    x, y = (box.left + box.right) // 2, (box.top + box.bottom) // 2
+    if window_at(x, y).handle != window.handle:
+        raise ScreenError("Another window covers this one.")
+    glide(x, y)
+    for _ in range(5):
+        _mouse(0x800, 120 if direction == "up" else -120)
+        time.sleep(0.05)
+
+
 class Reader:
     """Windows' own accessibility interface, as used by screen readers."""
 
@@ -220,6 +288,13 @@ class Reader:
         raise ScreenError(f"'{name}' is not in this window. It has: {names or 'nothing readable'}")
 
     def click(self, element) -> None:
+        """With the mouse, so that the user can follow it; else directly."""
+        activate(self.window)
+        box = element.CurrentBoundingRectangle
+        x, y = (box.left + box.right) // 2, (box.top + box.bottom) // 2
+        if box.right > box.left and window_at(x, y).handle == self.window.handle:
+            use_mouse(x, y)
+            return
         for number, interface, method in (
             (10000, "IUIAutomationInvokePattern", "Invoke"),
             (10010, "IUIAutomationSelectionItemPattern", "Select"),
@@ -229,21 +304,10 @@ class Reader:
             if pattern:
                 getattr(pattern.QueryInterface(getattr(self.uia, interface)), method)()
                 return
-        self._click_with_mouse(element)
+        raise ScreenError("Another window covers this place, so I did not click.")
 
-    def _click_with_mouse(self, element) -> None:
-        activate(self.window)
-        user32, box = _user32(), element.CurrentBoundingRectangle
-        x, y = (box.left + box.right) // 2, (box.top + box.bottom) // 2
-        if user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(x, y)), 2) != (
-            self.window.handle
-        ):
-            raise ScreenError("Another window covers this place, so I did not click.")
-        user32.SetCursorPos(x, y)
-        inputs = (_Input * 2)()
-        for item, flags in zip(inputs, (2, 4), strict=True):
-            item.value.mouse = _Mouse(0, 0, 0, flags, 0, 0)
-        user32.SendInput(2, inputs, ctypes.sizeof(_Input))
+    def name_at(self, x: int, y: int) -> str:
+        return self.client.ElementFromPoint(wintypes.POINT(x, y)).CurrentName or ""
 
     def check_text_box(self) -> None:
         """Typing on a button could press it, and passwords are for the user alone."""

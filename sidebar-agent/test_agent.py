@@ -371,6 +371,32 @@ class InternetTest(Base):
         self.assertIn("Jaipur & plots", news)
         self.assertTrue(asked[1].startswith("https://news.google.com/rss/search?q=property"))
 
+    def test_mouse_clicks_where_the_model_points(self):
+        self.config["autopilot"] = True
+        clicks, names = [], iter(["Search", "Send", None])
+        reader = Mock()
+        reader.return_value.name_at.side_effect = lambda *_: next(names) or 1 / 0
+        self.tools.see = lambda *_: '{"point_2d": [500, 250], "label": ""}'
+        with (
+            patch.object(tools.picture, "screenshot", lambda: b""),
+            patch.object(tools.time, "sleep"),
+            patch.multiple(
+                screen,
+                Reader=reader,
+                size=lambda: (1920, 1080),
+                window_at=lambda *_: screen.Window(1, "Chat", "chat.exe"),
+                use_mouse=lambda *place: clicks.append(place),
+            ),
+        ):
+            self.tools.run("click_on_screen", {"what": "search icon"})
+            self.assertEqual((clicks, self.asked), ([(960, 270, "click")], []))
+            self.answer = False
+            for _ in range(2):  # a serious button, then one without a readable name
+                self.assertIn("NO", self.tools.run("click_on_screen", {"what": "blue icon"}))
+            self.tools.see = lambda *_: '{"point_2d": null}'
+            self.assertIn("not found", self.tools.run("click_on_screen", {"what": "x"}))
+        self.assertEqual(len(clicks), 1)
+
     def test_only_pictures_are_looked_at(self):
         (self.dir / "a.txt").write_text("x")
         self.tools.see = lambda *_: "seen"
@@ -378,7 +404,7 @@ class InternetTest(Base):
         self.assertIn("ERROR", self.tools.run("look_at_picture", call))
         (self.dir / "a.webp").write_bytes(b"x")
         call["path"] = str(self.dir / "a.webp")
-        self.assertEqual(self.tools.run("look_at_picture", call), "seen")
+        self.assertEqual(self.tools.run("look_at_picture", call), tools.SEEN + "seen")
 
 
 class VoiceTest(unittest.TestCase):
