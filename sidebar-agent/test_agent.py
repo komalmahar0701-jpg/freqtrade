@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 
 import agent as agent_module
 import checkup
+import dictation
 import screen
 import tools
 import voice
@@ -386,6 +387,35 @@ class AutopilotTest(AgentTest):
         with patch.dict(sys.modules, {"send2trash": Mock(send2trash=binned.append)}):
             self.tools.run("write_file", {"path": str(file), "content": "new"})
         self.assertEqual((binned, self.asked, file.read_text()), ([str(file)], [], "new"))
+
+
+class DictationTest(unittest.TestCase):
+    def dictate(self, heard, box=None, window=screen.Window(1, "Chat", "chat.exe")):  # noqa: B008
+        self.typed, events, reader = [], [], Mock()
+        reader.return_value.check_text_box.side_effect = box
+        voice = Mock()
+        voice.listen.side_effect = heard
+        with patch.multiple(
+            screen,
+            Reader=reader,
+            activate=Mock(),
+            current_window=lambda: None,
+            type_text=lambda _, text, __: self.typed.append(text),
+        ):
+            dictation.dictate(voice, window, lambda *event: events.append(event), lambda: False)
+        return events
+
+    def test_types_until_the_user_says_stop(self):
+        self.dictate(["नमस्ते जी।", "बस मैं आ रहा हूँ।", "बस।", "और"])
+        self.assertEqual(self.typed, ["नमस्ते जी। ", "बस मैं आ रहा हूँ। "])
+        self.dictate(["एक", ""])
+        self.assertEqual(self.typed, ["एक "])
+
+    def test_never_types_outside_a_text_box(self):
+        for arguments in ({"box": screen.ScreenError("password")}, {"window": None}):
+            with self.assertRaises(screen.ScreenError):
+                self.dictate(["x"], **arguments)
+            self.assertEqual(self.typed, [])
 
 
 class InternetTest(Base):

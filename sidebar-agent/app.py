@@ -23,6 +23,8 @@ from agent import (
     load_config,
     save_setting,
 )
+from dictation import dictate
+from screen import ScreenError, Window, current_window
 from voice import MICROPHONE_HELP, Voice, VoiceError
 
 
@@ -120,6 +122,8 @@ class Job:
                         else ("info", f"कुछ सुनाई नहीं दिया। {MICROPHONE_HELP}")
                     )
                 )
+            elif self.kind == "dictate":
+                dictate(self.app.voice, self.app.target, self.emit, self.stopped.is_set)
             else:
                 work = agent.discuss if self.kind == "team" else agent.chat
                 self.emit("history", work(self.app.history, self.text))
@@ -127,7 +131,7 @@ class Job:
                     self.emit("speed", f"रफ़्तार: {agent.speed:.0f} टोकन/सेकंड")
         except Cancelled:
             pass
-        except (AgentError, VoiceError, urllib.error.URLError, OSError) as error:
+        except (AgentError, VoiceError, ScreenError, urllib.error.URLError, OSError) as error:
             self.emit("error", str(error))
         except Exception as error:  # a crash must not leave the window waiting forever
             self.emit("error", f"{type(error).__name__}: {error}")
@@ -143,6 +147,7 @@ class App:
         self.job: Job | None = None
         self.voice = Voice(CONFIG_FILE.parent / "voice")
         self.speaking = False
+        self.target: Window | None = None  # where the user worked last
         self.speed = ""
         self.new_agent()
         self.scale = root.winfo_fpixels("1i") / 96
@@ -151,6 +156,8 @@ class App:
         self.start("prepare")
         root.after(50, self.poll)
         root.after(5000, self.run_routine)
+        if sys.platform == "win32":
+            self.watch_window()
 
     def new_agent(self) -> None:
         # Every job gets its own Agent, so a stopped one cannot touch the next.
@@ -234,6 +241,7 @@ class App:
         buttons.pack(fill="x")
         self.mic_button = self.button(buttons, "🎤 बोलें", self.listen)
         self.mic_button.pack(side="left", padx=(0, 4))
+        self.button(buttons, "⌨", self.dictate).pack(side="left", padx=(0, 4))
         self.button(buttons, "📎", self.attach).pack(side="left", padx=(0, 4))
         self.send_button = self.button(buttons, "भेजें", self.send_or_stop, ACCENT)
         self.send_button.pack(side="left", expand=True, fill="x")
@@ -356,6 +364,16 @@ class App:
             if not self.voice.folder.exists():
                 self.write("\nपहली बार आवाज़ के लिए लगभग 630 MB डाउनलोड होगा।\n", "info")
             self.start("listen")
+
+    def watch_window(self) -> None:
+        self.target = current_window() or self.target
+        self.root.after(400, self.watch_window)
+
+    def dictate(self) -> None:
+        """Types what is said into the window that was used before this button was pressed."""
+        if not self.job:
+            self.write('\n⌨ बोलिए, मैं टाइप करता हूँ। बंद करने के लिए "बस" बोलें।\n', "info")
+            self.start("dictate")
 
     def change_model(self) -> None:
         if self.job:

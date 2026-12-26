@@ -128,6 +128,21 @@ def find_window(name: str) -> Window:
     raise ScreenError(f"No usable window named '{name}'. Open windows: {titles or 'none'}")
 
 
+def current_window() -> Window | None:
+    """The window in use, unless it is this app or one that must not be operated."""
+    user32 = _user32()
+    handle = user32.GetForegroundWindow()
+    if not handle:
+        return None
+    process, title = wintypes.DWORD(), ctypes.create_unicode_buffer(300)
+    user32.GetWindowThreadProcessId(wintypes.HWND(handle), ctypes.byref(process))
+    user32.GetWindowTextW(wintypes.HWND(handle), title, 300)
+    program = _program(process.value)
+    if not program or program in FORBIDDEN or not title.value:
+        return None
+    return Window(handle, title.value, program)
+
+
 def activate(window: Window) -> None:
     user32, handle = _user32(), wintypes.HWND(window.handle)
     if user32.IsIconic(handle):
