@@ -12,7 +12,7 @@ import unittest
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import agent as agent_module
 import screen
@@ -74,7 +74,7 @@ class Base(unittest.TestCase):
         FakeServer.replies, FakeServer.requests, FakeServer.models = [], [], []
         url = f"http://127.0.0.1:{self.server.server_port}"
         bot = {"url": url, "username": "u", "password": "p"}
-        self.config = {**DEFAULTS, "ollama_url": url, "freqtrade": bot}
+        self.config = {**DEFAULTS, "ollama_url": url, "freqtrade": bot, "autopilot": False}
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.dir = Path(folder.name)
@@ -287,6 +287,66 @@ class AutomationTest(Base):
     def test_the_windows_key_is_not_available(self):
         with self.assertRaises(screen.ScreenError):
             screen.parse_keys("win+r")
+
+
+class AutopilotTest(AgentTest):
+    def setUp(self):
+        super().setUp()
+        self.config["autopilot"] = True
+        patcher = patch.object(tools, "known_folders", lambda: {"Desktop": self.dir})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_tool_result_goes_back_to_the_model(self):
+        """It works on until the check says DONE, without asking or showing the check."""
+        one, two = self.dir / "1.txt", self.dir / "2.txt"
+        FakeServer.replies = [
+            *(call("write_file", path=str(one), content="1"), say("एक हो गई, दूसरी?")),
+            *(call("write_file", path=str(two), content="2"), say("दोनों बन गईं"), say("DONE")),
+        ]
+        history = self.agent().chat([], "दो फ़ाइलें बनाओ")
+        self.assertTrue(one.exists() and two.exists())
+        self.assertEqual(self.asked, [])
+        self.assertEqual(history[-1]["content"], "दोनों बन गईं")
+        self.assertNotIn(("text", "DONE"), self.events)
+        self.assertNotIn("Automatic check", str(history))
+
+    def test_small_talk_is_not_checked(self):
+        FakeServer.replies = [say("नमस्ते")]
+        self.agent().chat([], "hi")
+        self.assertEqual(len(FakeServer.requests), 1)
+
+    def test_no_means_no(self):
+        self.answer = False
+        FakeServer.replies = [call("run_command", command="x"), say("ठीक है?")]
+        self.agent().chat([], "x")
+        self.assertEqual(len(FakeServer.requests), 2)
+
+    def test_never_ending_tools_stop(self):
+        FakeServer.replies = [call("list_folder", path=str(self.dir)) for _ in range(70)]
+        self.assertIn("रुक गया", self.agent().chat([], "hi")[-1]["content"])
+
+    def test_risky_steps_are_still_asked(self):
+        self.answer = False
+        outside, inside = self.dir.parent / "saathi-x.txt", self.dir / "a.txt"
+        inside.write_text("a")
+        for name, arguments in (
+            ("write_file", {"path": str(outside), "content": "x"}),
+            ("write_file", {"path": str(self.dir / "a.bat"), "content": "x"}),
+            ("move_files", {"moves": [{"source": str(inside), "target": f"{self.dir}/a.exe"}]}),
+            ("delete_files", {"paths": [str(inside)]}),
+            ("run_command", {"command": "x"}),
+            ("open_website", {"url": "https://a.in/?q=secret"}),
+        ):
+            self.assertIn("said NO", self.tools.run(name, arguments), name)
+        self.assertEqual(len(self.asked), 6)
+
+    def test_replaced_file_goes_to_the_bin(self):
+        file, binned = self.dir / "a.txt", []
+        file.write_text("old")
+        with patch.dict(sys.modules, {"send2trash": Mock(send2trash=binned.append)}):
+            self.tools.run("write_file", {"path": str(file), "content": "new"})
+        self.assertEqual((binned, self.asked, file.read_text()), ([str(file)], [], "new"))
 
 
 class InternetTest(Base):

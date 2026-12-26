@@ -107,6 +107,12 @@ def resolve(path: str) -> Path:
     return Path(os.path.normpath(result))
 
 
+def in_own_folders(path: Path) -> bool:
+    """Inside Desktop, Documents, Downloads or Pictures, where no program settings live."""
+    path = path.resolve()
+    return any(folder.resolve() in path.parents for folder in known_folders().values())
+
+
 def is_public_host(host: str) -> bool:
     try:
         found = {info[4][0] for info in socket.getaddrinfo(host, None)}
@@ -191,6 +197,11 @@ class Tools:
         if not self.ask(title, details) or self.cancelled():
             raise ToolError("The user said NO. Do not try this another way.")
 
+    def _confirm_unless_auto(self, title: str, details: str, easy: bool = True) -> None:
+        """For steps that can be undone: with "खुद करो" on, easy ones happen without asking."""
+        if not (easy and self.config.get("autopilot")):
+            self._confirm(title, details)
+
     def _confirm_url(self, url: str) -> None:
         """An address made up by the model could carry private data out, so show it first."""
         parts = urlsplit(url)
@@ -198,7 +209,8 @@ class Tools:
         homepage = parts.path in ("", "/") and not parts.query and not parts.fragment
         if url in self.known_urls or (homepage and host and host in self.user_text):
             return
-        self._confirm("यह वेब पता खोलूँ?", url)
+        plain = not parts.query and not parts.fragment and len(url) <= 80
+        self._confirm_unless_auto("यह वेब पता खोलूँ?", url, plain)
         self.known_urls.add(url)
 
     # -- files ------------------------------------------------------------
@@ -264,7 +276,12 @@ class Tools:
         file = resolve(path)
         exists = file.exists()
         title = "पुरानी फ़ाइल को बदल दूँ?" if exists else "यह फ़ाइल बनाऊँ?"
-        self._confirm(title, f"{file}\n\n{content}")
+        easy = in_own_folders(file) and file.suffix.lower() in SAFE_TO_OPEN
+        self._confirm_unless_auto(title, f"{file}\n\n{content}", easy)
+        if exists and self.config.get("autopilot"):
+            from send2trash import send2trash
+
+            send2trash(str(file))  # so that the old text can be brought back
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(content, encoding="utf-8")
         return f"Saved {file}"
@@ -281,7 +298,13 @@ class Tools:
         if len({str(target).lower() for _, target in pairs}) != len(pairs):
             raise ToolError("Two files have the same target. Nothing was moved.")
         details = "\n\n".join(f"{source}\n  → {target}" for source, target in pairs)
-        self._confirm(f"{len(pairs)} चीज़ें यहाँ से वहाँ ले जाऊँ?", details)
+        easy = all(
+            in_own_folders(source)
+            and in_own_folders(target)
+            and source.suffix.lower() == target.suffix.lower()
+            for source, target in pairs
+        )
+        self._confirm_unless_auto(f"{len(pairs)} चीज़ें यहाँ से वहाँ ले जाऊँ?", details, easy)
         import shutil
 
         for done, (source, target) in enumerate(pairs):
@@ -405,7 +428,7 @@ class Tools:
         return self.see(picture.photo(file), question)
 
     def look_at_screen(self, question: str) -> str:
-        self._confirm("आपकी स्क्रीन देखूँ?", "तस्वीर कंप्यूटर से बाहर नहीं जाती।")
+        self._confirm_unless_auto("आपकी स्क्रीन देखूँ?", "तस्वीर कंप्यूटर से बाहर नहीं जाती।")
         time.sleep(0.5)
         return self.see(picture.screenshot(), question)
 
@@ -436,7 +459,7 @@ class Tools:
         """Asks once per request and window; serious steps are asked about separately."""
         window = screen.find_window(name)
         if window.handle not in self.allowed_windows:
-            self._confirm(
+            self._confirm_unless_auto(
                 "क्या मैं इस काम के लिए यह विंडो चलाऊँ?",
                 f"{window.title}\n({window.program})\n\nमैं इसमें पढ़ूँगा, लिखूँगा और क्लिक करूँगा। "
                 "भेजने, हटाने या खरीदने जैसे कदम से पहले फिर पूछूँगा।",
@@ -495,7 +518,7 @@ class Tools:
     def add_routine(self, time: str, task: str, days: list[str] | None = None) -> str:
         time, days = Routines.check(time, days or [])
         when = "रोज़" if len(days) == 7 else ", ".join(days)
-        self._confirm("यह काम अपने-आप होने वाला बनाऊँ?", f"{when} {time} बजे\n\n{task}")
+        self._confirm_unless_auto("यह काम अपने-आप होने वाला बनाऊँ?", f"{when} {time} बजे\n\n{task}")
         self.routines.add(time, days, task, datetime.now().astimezone())
         return f"Saved: {time} {days}. It runs only while this app is open."
 

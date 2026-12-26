@@ -31,6 +31,8 @@ BG, PANEL, FG, DIM = "#17181c", "#24262d", "#ececf1", "#9a9ca8"
 ACCENT, GREEN, RED = "#3b5bdb", "#2b8a3e", "#c92a2a"
 FONT = "Nirmala UI" if sys.platform == "win32" else "FreeSans"
 STRIP = 44
+AUTOPILOT_ON = "🤖 खुद करो: चालू। काम बताइए, मैं पूरा करके बताऊँगा। भेजने, हटाने, पैसे और कमांड से पहले ही पूछूँगा।"
+AUTOPILOT_OFF = "🤖 खुद करो: बंद। अब हर बदलाव से पहले पूछूँगा।"
 TOOL_NAMES = {
     "list_folder": "फ़ोल्डर देख रहा हूँ",
     "find_files": "फ़ाइल ढूँढ रहा हूँ",
@@ -209,6 +211,7 @@ class App:
             ("—", self.toggle),
             ("⚙", self.settings),
             ("⚡", self.change_model),
+            ("🤖", self.change_autopilot),
             ("कॉपी", self.copy),
             ("नई चैट", self.reset),
         ):
@@ -348,6 +351,13 @@ class App:
         self.write(f"\nअब {kind} मॉडल: {model}\n", "info")
         self.start("prepare")
 
+    def change_autopilot(self) -> None:
+        if self.job:
+            return
+        on = self.agent.config["autopilot"] = not self.agent.config["autopilot"]
+        save_setting("autopilot", on)
+        self.write(f"\n{AUTOPILOT_ON if on else AUTOPILOT_OFF}\n", "info")
+
     # -- work -------------------------------------------------------------
 
     def start(self, kind: str, text: str = "") -> None:
@@ -424,6 +434,8 @@ class App:
             self.write(f"\n{data}\n", kind)
         elif kind == "ready":
             self.write("\nतैयार हूँ।\n", "info")
+            if self.agent.config["autopilot"]:
+                self.write(f"{AUTOPILOT_ON}\n", "info")
         elif kind == "heard":
             self.finish()
             self.submit(data, speaking=True)
