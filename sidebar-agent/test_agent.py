@@ -7,14 +7,17 @@ import tarfile
 import tempfile
 import threading
 import unittest
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
 import agent as agent_module
+import screen
 import tools
 import voice
 from agent import DEFAULTS, Agent, AgentError, Cancelled, trim
+from routines import Routines
 from speaking import number_words, to_hindi, word_sounds
 from tools import Tools, html_to_text
 from voice import SpeechEnd, speakable, split_sentences
@@ -230,6 +233,58 @@ class ToolsTest(Base):
         self.assertIn("Bijli Bill 2026.pdf", found)
         page = "<head><title>t</title></head><p>A &amp; B</p><script>x</script><p>C</p>"
         self.assertEqual(html_to_text(page), "A & B\nC")
+
+
+class AutomationTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.tools.routines = Routines(self.dir / "routines.json")
+
+    def test_routine_runs_once_a_day(self):
+        monday = datetime(2026, 12, 28, 8, 0, tzinfo=UTC)
+        self.tools.routines.add(*Routines.check("9:05", ["mon"]), "खबरें", monday)
+        due = self.tools.routines.take_due
+        self.assertIsNone(due(monday))
+        self.assertEqual(due(monday.replace(hour=11))["task"], "खबरें")
+        self.assertIsNone(due(monday.replace(hour=12)))
+        self.assertIsNone(due(monday.replace(day=29, hour=11)))
+        self.assertIsNotNone(due(datetime(2027, 1, 4, 9, 5, tzinfo=UTC)))
+
+    def test_routine_asks_and_checks(self):
+        self.assertIn("ERROR", self.tools.run("add_routine", {"time": "25:00", "task": "x"}))
+        self.answer = False
+        self.assertIn("NO", self.tools.run("add_routine", {"time": "09:00", "task": "x"}))
+        self.assertEqual(self.tools.routines.all(), [])
+
+    def test_serious_clicks_are_asked_each_time(self):
+        window = screen.Window(1, "Chat", "chat.exe")
+        clicked = []
+
+        class Reader:
+            def __init__(self, _):
+                pass
+
+            def find(self, name):
+                return "button", name, name
+
+            click = staticmethod(clicked.append)
+
+        with (
+            patch.object(screen, "find_window", lambda _: window),
+            patch.object(screen, "Reader", Reader),
+            patch.object(tools.time, "sleep"),
+        ):
+            for name in ("Search", "Send", "Search", "Send", "भेजें"):
+                self.tools.run("click", {"window": "chat", "name": name})
+            self.assertEqual(len(self.asked), 4)  # the window once, then Send twice and भेजें
+            self.answer = False
+            self.assertIn("NO", self.tools.run("click", {"window": "chat", "name": "Pay now"}))
+            self.assertIn("NO", self.tools.run("press_keys", {"window": "c", "keys": "enter"}))
+        self.assertNotIn("Pay now", clicked)
+
+    def test_the_windows_key_is_not_available(self):
+        with self.assertRaises(screen.ScreenError):
+            screen.parse_keys("win+r")
 
 
 class VoiceTest(unittest.TestCase):

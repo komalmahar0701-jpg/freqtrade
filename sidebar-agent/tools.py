@@ -16,9 +16,13 @@ import urllib.error
 import urllib.request
 import webbrowser
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
+
+import screen
+from routines import DAYS, Routines
 
 
 MAX_OUTPUT = 4000
@@ -43,6 +47,17 @@ BOT_REPORTS = {
     "locks": "locks",
     "logs": "logs?limit=30",
 }
+
+# Clicks that cannot be taken back are asked about every single time.
+SERIOUS = re.compile(
+    r"\b(pay|buy|order|checkout|send|post|publish|share|delete|remove|submit|confirm|transfer|"
+    r"ok|yes|run|open|withdraw|sell|trade|install|uninstall|allow|accept|agree|reset|format|sign|"
+    r"log ?out)\b|भेज|हटा|मिटा|खरीद|भुगतान|पोस्ट|शेयर|जमा|पुष्टि|स्वीकार|अनुमति|ठीक|हाँ",
+    re.IGNORECASE,
+)
+HARMLESS_KEYS = re.compile(
+    r"tab|esc|home|end|pageup|pagedown|left|up|right|down|ctrl\+[acfnst]", re.IGNORECASE
+)
 
 DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -128,6 +143,8 @@ class Tools:
         self.cancelled = cancelled
         self.user_text = ""
         self.known_urls: set[str] = set()
+        self.routines = Routines(Path.home() / ".sidebar-agent" / "routines.json")
+        self.allowed_windows: set[int] = set()
 
     # -- plumbing ---------------------------------------------------------
 
@@ -142,7 +159,7 @@ class Tools:
             return f"ERROR: there is no tool named {name}"
         try:
             result = getattr(self, name)(**arguments)
-        except ToolError as error:
+        except (ToolError, screen.ScreenError) as error:
             return f"ERROR: {error}"
         except Exception as error:  # the model should hear about any failure
             return f"ERROR: {type(error).__name__}: {error}"
@@ -357,6 +374,86 @@ class Tools:
         webbrowser.open(url)
         return f"Opened {url} in the browser."
 
+    # -- other programs ---------------------------------------------------
+
+    def _window(self, name: str) -> screen.Window:
+        """Asks once per request and window; serious steps are asked about separately."""
+        window = screen.find_window(name)
+        if window.handle not in self.allowed_windows:
+            self._confirm(
+                "क्या मैं इस काम के लिए यह विंडो चलाऊँ?",
+                f"{window.title}\n({window.program})\n\nमैं इसमें पढ़ूँगा, लिखूँगा और क्लिक करूँगा। "
+                "भेजने, हटाने या खरीदने जैसे कदम से पहले फिर पूछूँगा।",
+            )
+            self.allowed_windows.add(window.handle)
+        return window
+
+    def list_windows(self) -> str:
+        found = "\n".join(f"{w.title} ({w.program})" for w in screen.windows())
+        return found or "No windows are open."
+
+    def read_window(self, window: str) -> str:
+        found = self._window(window)
+        controls = screen.Reader(found).controls()
+        if len(controls) < 15:  # browsers prepare this only after the first question
+            time.sleep(1)
+            controls = screen.Reader(found).controls()
+        lines = dict.fromkeys(f"{kind}: {name}" for kind, name, _ in controls)
+        return f"{found.title}\n" + ("\n".join(lines) or "Nothing readable in this window.")
+
+    def click(self, window: str, name: str) -> str:
+        found = self._window(window)
+        reader = screen.Reader(found)
+        kind, label, element = reader.find(name)
+        if SERIOUS.search(label):
+            self._confirm("इस पर क्लिक करूँ?", f"{label}\n\nविंडो: {found.title}")
+        reader.click(element)
+        time.sleep(0.7)
+        return f"Clicked {kind} '{label}'. Use read_window to see what changed."
+
+    def type_text(self, window: str, text: str, box: str = "") -> str:
+        found = self._window(window)
+        reader = screen.Reader(found)
+        screen.activate(found)
+        if box:
+            reader.find(box, ("text box", "document", "list"))[2].SetFocus()
+            time.sleep(0.2)
+        reader.check_text_box()
+        if "\n" in text.strip("\n"):  # some programs send the text at a new line
+            self._confirm("यह लिखूँ?", f"{text}\n\nविंडो: {found.title}")
+            screen.activate(found)
+        screen.type_text(found, text.strip("\n"), self.cancelled)
+        return f"Typed into {found.title}. Nothing was sent."
+
+    def press_keys(self, window: str, keys: str) -> str:
+        found = self._window(window)
+        screen.parse_keys(keys)
+        if not HARMLESS_KEYS.fullmatch(keys.replace(" ", "")):
+            self._confirm("ये बटन दबाऊँ?", f"{keys}\n\nविंडो: {found.title}")
+        screen.press(found, keys)
+        time.sleep(0.5)
+        return f"Pressed {keys} in {found.title}."
+
+    # -- routines ---------------------------------------------------------
+
+    def add_routine(self, time: str, task: str, days: list[str] | None = None) -> str:
+        time, days = Routines.check(time, days or [])
+        when = "रोज़" if len(days) == 7 else ", ".join(days)
+        self._confirm("यह काम अपने-आप होने वाला बनाऊँ?", f"{when} {time} बजे\n\n{task}")
+        self.routines.add(time, days, task, datetime.now().astimezone())
+        return f"Saved: {time} {days}. It runs only while this app is open."
+
+    def list_routines(self) -> str:
+        lines = [
+            f"{r['number']}. {r['time']} {r['days']}: {r['task']}" for r in self.routines.all()
+        ]
+        return "\n".join(lines) or "There are no routines."
+
+    def remove_routine(self, number: int) -> str:
+        if not self.routines.remove(int(number)):
+            raise ToolError("There is no routine with this number.")
+        return "Removed."
+
     # -- trading bot (read only) ------------------------------------------
 
     def trading_bot(self, report: str) -> str:
@@ -431,6 +528,38 @@ SCHEMAS = {
     "web_search": _schema("Search the internet.", query="Search words, without private data"),
     "read_page": _schema("Read the text of a web page.", url="Full address"),
     "open_website": _schema("Open a web page in the user's browser.", url="Full address"),
+    "list_windows": _schema("List the open windows."),
+    "read_window": _schema(
+        "Read the buttons, boxes and text in an open window.", window="Part of its title"
+    ),
+    "click": _schema(
+        "Click a button, link, menu or item in an open window.",
+        window="Part of its title",
+        name="The exact name shown by read_window",
+    ),
+    "type_text": _schema(
+        "Type text into an open window. It does not press Enter.",
+        optional=("box",),
+        window="Part of its title",
+        text="The text",
+        box="Name of the text box; default is where the cursor is",
+    ),
+    "press_keys": _schema(
+        "Press a key or shortcut in an open window.",
+        window="Part of its title",
+        keys="For example enter, tab, ctrl+s",
+    ),
+    "add_routine": _schema(
+        "Do a task automatically every day, or on some days, at a set time.",
+        optional=("days",),
+        time="24-hour HH:MM",
+        task="The task as a complete instruction in the user's language",
+        days={"type": "array", "items": {"type": "string", "enum": DAYS}},
+    ),
+    "list_routines": _schema("List the automatic tasks."),
+    "remove_routine": _schema(
+        "Delete an automatic task.", number={"type": "integer", "description": "Its number"}
+    ),
     "trading_bot": _schema(
         "Read a report from the user's Freqtrade trading bot. It cannot trade.",
         report={"type": "string", "enum": list(BOT_REPORTS)},

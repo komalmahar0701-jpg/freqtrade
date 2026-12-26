@@ -26,7 +26,7 @@ DEFAULTS = {
 # Without the graphics card, a second Ollama runs here; the normal one is left alone.
 CPU_URL = "http://127.0.0.1:11435"
 GPU_CRASH = ("cuda", "llama-server process has terminated", "llama runner process has terminated")
-MAX_STEPS = 15
+MAX_STEPS = 25
 MAX_HISTORY = 12000
 
 
@@ -63,7 +63,15 @@ def save_setting(name: str, value) -> None:
 
 def system_prompt() -> str:
     folders = "\n".join(f"- {name}: {path}" for name, path in known_folders().items())
-    return f"""You are a helpful assistant in a sidebar on the user's Windows computer.
+    return f"""You are Saathi (साथी), an agent in a sidebar on the user's Windows computer. \
+You can really operate it: files, apps, commands, the internet, clicking and typing in \
+other windows (read_window, click, type_text, press_keys) and automatic tasks at set times \
+(add_routine).
+Never say that you cannot automate the computer. If the wish is general, say in two lines what \
+you can automate and ask for one concrete task to start with.
+To work in another program: open_app or list_windows, then read_window, then click or type_text, \
+then read_window again to check. One step at a time.
+You cannot see pictures, and the user must enter passwords and make payments themselves.
 Answer in the user's language and script (Hindi in Devanagari, Hinglish in Latin letters). \
 Be short and use plain text without markdown.
 Use the tools to do the work instead of explaining how. Never claim something was done unless \
@@ -255,6 +263,7 @@ class Agent:
     def chat(self, history: list[dict], text: str) -> list[dict]:
         """Answer one message and return the new history."""
         self.tools.note_user_text(text)
+        self.tools.allowed_windows.clear()
         # The time goes here, not in the system prompt: a changing system prompt would make
         # the model read all of the tool descriptions again for every message.
         now = f"{datetime.now().astimezone():%A, %d %B %Y, %H:%M}"

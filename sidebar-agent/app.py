@@ -8,6 +8,7 @@ import threading
 import tkinter as tk
 import traceback
 import urllib.error
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
@@ -42,6 +43,14 @@ TOOL_NAMES = {
     "web_search": "इंटरनेट पर खोज रहा हूँ",
     "read_page": "वेब पेज पढ़ रहा हूँ",
     "open_website": "वेबसाइट खोलना",
+    "list_windows": "खुली विंडो देख रहा हूँ",
+    "read_window": "विंडो पढ़ रहा हूँ",
+    "click": "क्लिक करना",
+    "type_text": "टाइप करना",
+    "press_keys": "बटन दबाना",
+    "add_routine": "अपने-आप वाला काम बनाना",
+    "list_routines": "अपने-आप वाले काम देखना",
+    "remove_routine": "अपने-आप वाला काम हटाना",
     "trading_bot": "ट्रेडिंग बॉट देख रहा हूँ",
 }
 
@@ -130,6 +139,7 @@ class App:
         self.dock()
         self.start("prepare")
         root.after(50, self.poll)
+        root.after(5000, self.run_routine)
 
     def new_agent(self) -> None:
         # Every job gets its own Agent, so a stopped one cannot touch the next.
@@ -416,6 +426,20 @@ class App:
         elif kind == "end":
             self.finish()
             self.status.configure(text=self.speed)
+
+    def run_routine(self) -> None:
+        """Every 20 seconds: start an automatic task that is due, if nothing else is going on."""
+        self.root.after(20_000, self.run_routine)
+        if self.job or self.entry.get("1.0", "end").strip():
+            return
+        try:
+            routine = self.agent.tools.routines.take_due(datetime.now().astimezone())
+        except (OSError, ValueError, KeyError) as error:
+            self.status.configure(text=f"अपने-आप वाले काम नहीं पढ़ पाया: {error}")
+            return
+        if routine:
+            self.write(f"\n⏰ {routine['time']} का काम\n", "info")
+            self.submit(routine["task"], speaking=False)
 
     def poll(self) -> None:
         while not self.events.empty():
