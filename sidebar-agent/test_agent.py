@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import agent as agent_module
+import checkup
 import screen
 import tools
 import voice
@@ -218,6 +219,27 @@ class ToolsTest(Base):
         url = self.config["ollama_url"]
         self.assertIn("not allowed", self.tools.run("read_page", {"url": url}))
         self.assertEqual(FakeServer.requests, [])
+
+    def test_bot_checkup(self):
+        settings = {"dry_run": False, "strategy": "S", "stoploss": -0.3, "stake_currency": "USDT"}
+        profit = {"closed_trade_count": 40, "profit_closed_ratio": -0.1, "profit_factor": 0.8}
+        profit |= {"max_drawdown": 0.25, "winrate": 0.4, "profit_closed_coin": -10}
+        pairs = [{"pair": "A/USDT", "profit_abs": -9.0, "count": 6}]
+        text = checkup.bot_checkup(settings, profit, pairs)
+        for part in ("घाटे में", "dry-run पर", "100 से कम", "20% से ज़्यादा", "15% से ढीला", "A/USDT"):
+            self.assertIn(part, text)
+        good = {"closed_trade_count": 200, "profit_closed_ratio": 0.1, "profit_factor": None}
+        text = checkup.bot_checkup({"dry_run": True, "stoploss": -0.05}, good, [])
+        self.assertIn("कोई बड़ी कमी नहीं", text)
+        self.assertIn("जल्दी", checkup.bot_checkup({}, {}, []))
+
+    def test_ad_checkup(self):
+        run = lambda **numbers: self.tools.run("ad_checkup", numbers)  # noqa: E731
+        self.assertIn("₹63 की", run(spend=6011, conversations=96, deals=0))
+        self.assertIn("सौदा नहीं", run(spend=6011, conversations=96, deals=0))
+        self.assertIn("जल्दी", run(spend=100, conversations=0))
+        self.assertIn("बातचीत नहीं आई", run(spend=900, conversations=0))
+        self.assertIn("महँगी", run(spend=2000, conversations=12))
 
     def test_trading_bot(self):
         self.assertIn("7", self.tools.run("trading_bot", {"report": "profit"}))

@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import quote_plus, urlsplit
 from xml.etree import ElementTree
 
+import checkup
 import picture
 import screen
 from routines import DAYS, Routines
@@ -576,17 +577,28 @@ class Tools:
     def trading_bot(self, report: str) -> str:
         if report not in BOT_REPORTS:
             raise ToolError(f"Choose one of: {', '.join(BOT_REPORTS)}")
+        return json.dumps(self._ask_bot(BOT_REPORTS[report]), ensure_ascii=False)
+
+    def bot_checkup(self) -> str:
+        return checkup.bot_checkup(*map(self._ask_bot, ("show_config", "profit", "performance")))
+
+    def ad_checkup(self, spend: float, conversations: int, deals: int | None = None) -> str:
+        return checkup.ad_checkup(
+            float(spend), int(conversations), None if deals is None else int(deals)
+        )
+
+    def _ask_bot(self, path: str):
         bot = self.config["freqtrade"]
         if not bot["password"]:
             raise ToolError("Freqtrade is not set up. The user must fill it in under ⚙ settings.")
         login = base64.b64encode(f"{bot['username']}:{bot['password']}".encode()).decode()
         request = urllib.request.Request(
-            f"{bot['url'].rstrip('/')}/api/v1/{BOT_REPORTS[report]}",
+            f"{bot['url'].rstrip('/')}/api/v1/{path}",
             headers={"Authorization": f"Basic {login}"},
         )
         try:
             with DIRECT.open(request, timeout=15) as response:
-                return json.dumps(json.load(response), ensure_ascii=False)
+                return json.load(response)
         except urllib.error.HTTPError as error:
             raise ToolError(f"Freqtrade answered {error.code}: {error.read()[:300]!r}") from error
         except urllib.error.URLError as error:
@@ -699,6 +711,16 @@ SCHEMAS = {
     "list_routines": _schema("List the automatic tasks."),
     "remove_routine": _schema(
         "Delete an automatic task.", number={"type": "integer", "description": "Its number"}
+    ),
+    "bot_checkup": _schema(
+        "Read all reports of the user's trading bot and get a verdict with tips."
+    ),
+    "ad_checkup": _schema(
+        "Judge an ad from its numbers and get tips. Only with numbers the user gave or a report.",
+        optional=("deals",),
+        spend={"type": "number", "description": "Rupees spent"},
+        conversations={"type": "integer", "description": "Conversations started"},
+        deals={"type": "integer", "description": "Plots sold, if known"},
     ),
     "trading_bot": _schema(
         "Read a report from the user's Freqtrade trading bot. It cannot trade.",
