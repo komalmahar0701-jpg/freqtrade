@@ -119,7 +119,8 @@ class Job:
                     )
                 )
             else:
-                self.emit("history", agent.chat(self.app.history, self.text))
+                work = agent.discuss if self.kind == "team" else agent.chat
+                self.emit("history", work(self.app.history, self.text))
                 if agent.speed:
                     self.emit("speed", f"रफ़्तार: {agent.speed:.0f} टोकन/सेकंड")
         except Cancelled:
@@ -214,6 +215,7 @@ class App:
             ("⚙", self.settings),
             ("⚡", self.change_model),
             ("🤖", self.change_autopilot),
+            ("👥 टीम", self.ask_team),
             ("कॉपी", self.copy),
             ("नई चैट", self.reset),
         ):
@@ -329,12 +331,23 @@ class App:
             self.entry.delete("1.0", "end")
             self.submit(text, speaking=False)
 
-    def submit(self, text: str, speaking: bool) -> None:
+    def submit(self, text: str, speaking: bool, kind: str = "chat") -> None:
         """Questions that were spoken are also answered aloud."""
         self.voice.hush()
         self.speaking = speaking
         self.write(f"\n{text}\n", "user")
-        self.start("chat", text)
+        self.start(kind, text)
+
+    def ask_team(self) -> None:
+        """Two agents talk about the goal in the text box."""
+        if self.job:
+            return
+        goal = self.entry.get("1.0", "end").strip()
+        if not goal:
+            self.write("\n👥 नीचे अपना लक्ष्य लिखें, फिर टीम दबाएँ।\n", "info")
+            return
+        self.entry.delete("1.0", "end")
+        self.submit(goal, speaking=False, kind="team")
 
     def listen(self) -> None:
         if not self.job:
@@ -364,7 +377,7 @@ class App:
 
     def start(self, kind: str, text: str = "") -> None:
         self.new_agent()
-        self.last_answer = "" if kind == "chat" else self.last_answer
+        self.last_answer = "" if kind in ("chat", "team") else self.last_answer
         self.answering = False
         self.job = Job(self, kind, text)
         self.send_button.configure(text="रोकें", bg=RED)
@@ -415,6 +428,9 @@ class App:
             if self.speaking:
                 self.voice.say(data)
             self.write(data, "agent")
+        elif kind == "speaker":
+            self.answering = False
+            self.write(f"\n👤 {data}\n", "info")
         elif kind == "tool":
             self.answering = False
             self.write(f"\n• {TOOL_NAMES.get(data, data)}", "info")

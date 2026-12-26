@@ -311,6 +311,23 @@ class AutopilotTest(AgentTest):
         self.assertNotIn(("text", "DONE"), self.events)
         self.assertNotIn("Automatic check", str(history))
 
+    def test_team_talks_saves_a_plan_and_starts(self):
+        post = self.dir / "post.txt"
+        FakeServer.replies = [
+            *(say(f"बात {i}") for i in range(6)),
+            *(say("पूरी योजना"), call("write_file", path=str(post), content="x")),
+            *(say("पोस्ट बन गई"), say("DONE")),
+        ]
+        history = self.agent().discuss([{"role": "user", "content": "मैं प्लॉट बेचता हूँ"}], "1 करोड़")
+        requests = [body for _, body in FakeServer.requests]
+        self.assertNotIn("tools", requests[0])
+        self.assertIn("मैं प्लॉट बेचता हूँ", requests[0]["messages"][1]["content"])
+        self.assertIn("योजनाकार: बात 0", requests[1]["messages"][1]["content"])
+        plan = next(self.dir.glob("साथी योजना*.txt")).read_text(encoding="utf-8")
+        self.assertIn("पूरी योजना", plan)
+        self.assertTrue(post.exists())
+        self.assertEqual((self.asked, history[-1]["content"]), ([], "पोस्ट बन गई"))
+
     def test_small_talk_is_not_checked(self):
         FakeServer.replies = [say("नमस्ते")]
         self.agent().chat([], "hi")

@@ -11,6 +11,7 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+import team
 from tools import DIRECT, NO_WINDOW, SCHEMAS, Tools, known_folders
 
 
@@ -291,9 +292,14 @@ class Agent:
         answer = "".join(part.get("message", {}).get("content", "") for part in parts)
         return answer
 
-    def _reply(self, messages: list[dict], quiet: bool = False) -> dict:
+    def _reply(self, messages: list[dict], quiet: bool = False, role: str = "") -> dict:
         text, calls, finished = "", [], False
-        for part in self._stream("/api/chat", self._chat_body(messages)):
+        body = self._chat_body(messages)
+        if role:  # a member of the team only talks
+            body["messages"][0] = {"role": "system", "content": role}
+            del body["tools"]
+            body["options"]["num_predict"] = 1500
+        for part in self._stream("/api/chat", body):
             message = part.get("message", {})
             if message.get("content"):
                 text += message["content"]
@@ -309,6 +315,32 @@ class Agent:
         if calls:
             reply["tool_calls"] = calls
         return reply
+
+    def discuss(self, history: list[dict], goal: str) -> list[dict]:
+        """The team talks about a goal, saves a plan and does the first piece of work."""
+        self.tools.note_user_text(goal)
+        said = [m["content"] for m in history if m["role"] == "user" and m["content"]]
+        facts, talk = "\n".join(said)[-1500:], []
+
+        def speak(name: str, role: str) -> str:
+            if self.cancelled():
+                raise Cancelled
+            self.emit("speaker", name)
+            prompt = [{"role": "user", "content": team.script(goal, facts, talk[-4:])}]
+            text = self._use_model(self._reply, prompt, False, role)["content"].strip()
+            talk.append((name, text))
+            return text
+
+        for _ in range(team.ROUNDS):
+            speak("योजनाकार", team.PLANNER)
+            speak("जाँचकर्ता", team.CHECKER)
+        plan = speak("लेखक", team.WRITER)
+        name = f"Desktop/साथी योजना {datetime.now().astimezone():%Y-%m-%d %H-%M}.txt"
+        self.emit("tool", "write_file")
+        saved = self.tools.run("write_file", {"path": name, "content": f"{goal}\n\n{plan}"})
+        self.emit("tool_done", saved if saved.startswith("ERROR") else "ok")
+        self.emit("speaker", "साथी (पहला काम)")
+        return self.chat([], team.FIRST_WORK.format(goal=goal, plan=plan))
 
     def chat(self, history: list[dict], text: str) -> list[dict]:
         """Answer one message and return the new history."""
